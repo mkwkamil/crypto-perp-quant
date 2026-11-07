@@ -1,14 +1,31 @@
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import List
+from typing import Dict
 
 
 @dataclass(frozen=True)
 class IngestionConfig:
-    ws_url: str = "wss://ws.okx.com:8443/ws/v5/public"
+    ws_url: str = "wss://ws.okx.com:443/ws/v5/public"
     instrument: str = "BTC-USDT-SWAP"
-    channels: List[str] = field(default_factory=lambda: ["books", "trades"])
-    buffer_limit: int = 5000
+    inst_type: str = "SWAP"
+    orderbook_channel: str = "books"
+    trades_channel: str = "trades"
+    funding_channel: str = "funding-rate"
+    liquidation_channel: str = "liquidation-orders"
+    orderbook_depth: int = 50
+    feature_window_ms: int = 60000
+    buffer_limits: Dict[str, int] = field(
+        default_factory=lambda: {
+            "orderbook": 5000,
+            "trades": 5000,
+            "funding": 500,
+            "liquidations": 500,
+            "signals": 5000,
+            "paper_trades": 50,
+        }
+    )
+    flush_interval_sec: float = 60.0
+    telemetry_interval_sec: float = 60.0
     data_dir: Path = Path("./data")
     ping_interval_sec: float = 20.0
     ping_timeout_sec: float = 30.0

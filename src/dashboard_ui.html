@@ -1,0 +1,927 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>OKX HFT Quantitative Command Center — BTC-USDT-SWAP</title>
+  <style>
+    :root {
+      --bg-primary: #090d16;
+      --bg-panel: #111827;
+      --bg-panel-alt: #172033;
+      --border-color: #24324b;
+      --text-main: #e5e7eb;
+      --text-muted: #9ca3af;
+      --accent-blue: #38bdf8;
+      --accent-green: #10b981;
+      --accent-red: #f43f5e;
+      --accent-amber: #f59e0b;
+      --accent-purple: #a855f7;
+    }
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+    body {
+      background-color: var(--bg-primary);
+      color: var(--text-main);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "JetBrains Mono", monospace;
+      font-size: 13px;
+      line-height: 1.45;
+      padding: 14px 18px 36px;
+    }
+    .header-bar {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      background: linear-gradient(90deg, #0f172a 0%, #1e293b 100%);
+      border: 1px solid var(--border-color);
+      border-radius: 8px;
+      padding: 12px 18px;
+      margin-bottom: 14px;
+      gap: 12px;
+    }
+    .brand-title {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .live-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background-color: var(--accent-green);
+      box-shadow: 0 0 10px var(--accent-green);
+      animation: pulse 1.8s infinite;
+    }
+    @keyframes pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(0.88); }
+    }
+    .brand-title h1 {
+      font-size: 16px;
+      font-weight: 700;
+      letter-spacing: 0.4px;
+      color: #f8fafc;
+    }
+    .brand-sub {
+      font-size: 11px;
+      color: var(--accent-blue);
+      font-weight: 600;
+    }
+    .controls-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+      background-color: var(--bg-panel);
+      border: 1px solid var(--border-color);
+      border-radius: 8px;
+      padding: 10px 14px;
+      margin-bottom: 14px;
+    }
+    .ctrl-group {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .ctrl-group label {
+      font-size: 10px;
+      text-transform: uppercase;
+      color: var(--text-muted);
+      letter-spacing: 0.5px;
+    }
+    .ctrl-group select,
+    .ctrl-group input {
+      background-color: var(--bg-panel-alt);
+      border: 1px solid var(--border-color);
+      color: var(--text-main);
+      padding: 5px 8px;
+      border-radius: 5px;
+      font-size: 12px;
+      font-family: inherit;
+      min-width: 82px;
+    }
+    .btn-primary {
+      background-color: #0284c7;
+      color: #ffffff;
+      border: 1px solid #38bdf8;
+      padding: 7px 14px;
+      border-radius: 5px;
+      font-weight: 600;
+      cursor: pointer;
+      font-size: 12px;
+      margin-top: 13px;
+      transition: background 0.15s;
+    }
+    .btn-primary:hover {
+      background-color: #0369a1;
+    }
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .kpi-card {
+      background-color: var(--bg-panel);
+      border: 1px solid var(--border-color);
+      border-radius: 8px;
+      padding: 10px 13px;
+    }
+    .kpi-label {
+      font-size: 10px;
+      text-transform: uppercase;
+      color: var(--text-muted);
+      letter-spacing: 0.5px;
+      margin-bottom: 4px;
+    }
+    .kpi-value {
+      font-size: 19px;
+      font-weight: 700;
+      color: #f8fafc;
+    }
+    .kpi-sub {
+      font-size: 11px;
+      color: var(--text-muted);
+      margin-top: 3px;
+    }
+    .pos { color: var(--accent-green) !important; }
+    .neg { color: var(--accent-red) !important; }
+    .warn { color: var(--accent-amber) !important; }
+    .blue { color: var(--accent-blue) !important; }
+
+    .charts-grid {
+      display: grid;
+      grid-template-columns: 1.35fr 1fr;
+      gap: 14px;
+      margin-bottom: 14px;
+    }
+    @media (max-width: 1100px) {
+      .charts-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+    .panel {
+      background-color: var(--bg-panel);
+      border: 1px solid var(--border-color);
+      border-radius: 8px;
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+    }
+    .panel-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 10px;
+      border-bottom: 1px solid #1e293b;
+      padding-bottom: 6px;
+    }
+    .panel-title {
+      font-size: 13px;
+      font-weight: 700;
+      color: #f1f5f9;
+      letter-spacing: 0.3px;
+    }
+    .panel-badge {
+      font-size: 11px;
+      padding: 2px 7px;
+      border-radius: 4px;
+      background-color: var(--bg-panel-alt);
+      color: var(--accent-blue);
+      border: 1px solid var(--border-color);
+    }
+    canvas {
+      width: 100%;
+      height: 255px;
+      display: block;
+      background-color: #0b111e;
+      border-radius: 6px;
+      border: 1px solid #1e293b;
+    }
+    .gauges-row {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+    .gauge-box {
+      background-color: var(--bg-panel-alt);
+      border: 1px solid var(--border-color);
+      border-radius: 6px;
+      padding: 8px 10px;
+    }
+    .gauge-head {
+      display: flex;
+      justify-content: space-between;
+      font-size: 11px;
+      margin-bottom: 5px;
+    }
+    .bar-track {
+      width: 100%;
+      height: 7px;
+      background-color: #090d16;
+      border-radius: 4px;
+      overflow: hidden;
+      position: relative;
+    }
+    .bar-fill {
+      height: 100%;
+      transition: width 0.25s ease;
+    }
+    .table-wrap {
+      overflow-x: auto;
+      max-height: 320px;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12px;
+    }
+    th, td {
+      padding: 7px 10px;
+      text-align: right;
+      border-bottom: 1px solid #1e293b;
+      white-space: nowrap;
+    }
+    th:first-child, td:first-child,
+    th:nth-child(2), td:nth-child(2) {
+      text-align: left;
+    }
+    th {
+      background-color: var(--bg-panel-alt);
+      color: var(--text-muted);
+      font-size: 10px;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      position: sticky;
+      top: 0;
+    }
+    tr:hover td {
+      background-color: rgba(56, 189, 248, 0.05);
+    }
+    .badge-long {
+      background: rgba(16, 185, 129, 0.16);
+      color: #34d399;
+      padding: 2px 6px;
+      border-radius: 4px;
+      font-weight: 700;
+      font-size: 10px;
+    }
+    .badge-short {
+      background: rgba(244, 63, 94, 0.16);
+      color: #fb7185;
+      padding: 2px 6px;
+      border-radius: 4px;
+      font-weight: 700;
+      font-size: 10px;
+    }
+    .bottom-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 14px;
+      margin-top: 14px;
+    }
+    @media (max-width: 1100px) {
+      .bottom-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+  </style>
+</head>
+<body>
+
+  <div class="header-bar">
+    <div class="brand-title">
+      <div class="live-dot"></div>
+      <div>
+        <h1>OKX HFT QUANTITATIVE COMMAND CENTER</h1>
+        <div class="brand-sub">BTC-USDT-SWAP L2 ORDERBOOK (400-DEPTH) • OFI • CVD • LIQUIDATION & WALK-FORWARD ENGINE</div>
+      </div>
+    </div>
+    <div id="server-status" style="font-size: 12px; color: var(--text-muted);">
+      Ładowanie telemetrii Parquet...
+    </div>
+  </div>
+
+  <div class="controls-bar">
+    <div class="ctrl-group">
+      <label>Aktywna Strategia</label>
+      <select id="ctrl-strategy">
+        <option value="Institutional_Ensemble_Alpha">Institutional_Ensemble_Alpha</option>
+        <option value="Optimized_Best_Config">Optimized_Best_Config (Walk-Forward)</option>
+        <option value="Extreme_Book_Pressure">Extreme_Book_Pressure</option>
+        <option value="Wall_Absorption_Exhaustion">Wall_Absorption_Exhaustion</option>
+        <option value="Liquidation_Cascade_Alpha">Liquidation_Cascade_Alpha</option>
+      </select>
+    </div>
+    <div class="ctrl-group">
+      <label>Tryb Egzekucji</label>
+      <select id="ctrl-mode">
+        <option value="MAKER">MAKER (Post-Only Limit)</option>
+        <option value="TAKER">TAKER (Market)</option>
+      </select>
+    </div>
+    <div class="ctrl-group">
+      <label>Maker Fee (bps/strona)</label>
+      <input type="number" id="ctrl-fee" value="2.0" step="0.5" />
+    </div>
+    <div class="ctrl-group">
+      <label>Take Profit (bps)</label>
+      <input type="number" id="ctrl-tp" value="18.0" step="1.0" />
+    </div>
+    <div class="ctrl-group">
+      <label>Stop Loss (bps)</label>
+      <input type="number" id="ctrl-sl" value="25.0" step="1.0" />
+    </div>
+    <div class="ctrl-group">
+      <label>Max Hold (sekundy)</label>
+      <input type="number" id="ctrl-hold" value="600" step="60" />
+    </div>
+    <div class="ctrl-group">
+      <label>Latencja (ms)</label>
+      <input type="number" id="ctrl-lat" value="150" step="50" />
+    </div>
+    <div class="ctrl-group">
+      <label>Auto-Odświeżanie</label>
+      <select id="ctrl-refresh">
+        <option value="5000">Co 5 sekund</option>
+        <option value="10000" selected>Co 10 sekund</option>
+        <option value="0">Wyłączone</option>
+      </select>
+    </div>
+    <button class="btn-primary" onclick="fetchDashboard(true)">Przelicz i Odśwież</button>
+  </div>
+
+  <div class="kpi-grid">
+    <div class="kpi-card">
+      <div class="kpi-label">BTC-USDT-SWAP Mid / Micro Price</div>
+      <div class="kpi-value" id="kpi-mid">--</div>
+      <div class="kpi-sub" id="kpi-micro">Micro-Price: --</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">Zebrany Zbiór Danych (Parquet)</div>
+      <div class="kpi-value blue" id="kpi-ticks">--</div>
+      <div class="kpi-sub" id="kpi-streams">Trades: -- | Liq: --</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">Latencja Sieciowa i Sesje</div>
+      <div class="kpi-value" id="kpi-latency">--</div>
+      <div class="kpi-sub" id="kpi-duration">Czas: --</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">Wynik Netto Strategii (Net PnL)</div>
+      <div class="kpi-value" id="kpi-net-bps">--</div>
+      <div class="kpi-sub" id="kpi-net-usd">Notional $10,000: --</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">Skuteczność i Profit Factor</div>
+      <div class="kpi-value" id="kpi-pf">--</div>
+      <div class="kpi-sub" id="kpi-winrate">Win Rate: --</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">Sharpe Ratio & Max Drawdown</div>
+      <div class="kpi-value" id="kpi-sharpe">--</div>
+      <div class="kpi-sub" id="kpi-dd">Max DD: --</div>
+    </div>
+  </div>
+
+  <div class="charts-grid">
+    <div class="panel">
+      <div class="panel-header">
+        <div class="panel-title">1. BTC-USDT-SWAP Mid-Price & Mapa Transakcji (Zielony = LONG, Czerwony = SHORT)</div>
+        <div class="panel-badge" id="badge-price-chart">L2 Synchronized</div>
+      </div>
+      <canvas id="canvas-price"></canvas>
+    </div>
+
+    <div class="panel">
+      <div class="panel-header">
+        <div class="panel-title">2. Krzywa Kapitału Strategii (Skumulowany Gross PnL vs. Net PnL w bps)</div>
+        <div class="panel-badge" id="badge-eq-chart">Strict Maker Fill</div>
+      </div>
+      <canvas id="canvas-equity"></canvas>
+    </div>
+  </div>
+
+  <div class="panel" style="margin-bottom: 14px;">
+    <div class="panel-header">
+      <div class="panel-title">3. Telemetria Mikrostruktury Arkusza L2 (Ostatni Tick & Historia Imbalance Top 10 / Top 50)</div>
+      <div class="panel-badge" id="badge-imb">Depth 50 / 400</div>
+    </div>
+    <div class="gauges-row">
+      <div class="gauge-box">
+        <div class="gauge-head"><span>Imbalance Top 1 (BBO)</span><strong id="g-imb1">0.00</strong></div>
+        <div class="bar-track"><div class="bar-fill" id="bar-imb1" style="width:50%;background:var(--accent-blue);"></div></div>
+      </div>
+      <div class="gauge-box">
+        <div class="gauge-head"><span>Imbalance Top 10</span><strong id="g-imb10">0.00</strong></div>
+        <div class="bar-track"><div class="bar-fill" id="bar-imb10" style="width:50%;background:var(--accent-green);"></div></div>
+      </div>
+      <div class="gauge-box">
+        <div class="gauge-head"><span>Imbalance Top 50 (Deep)</span><strong id="g-imb50">0.00</strong></div>
+        <div class="bar-track"><div class="bar-fill" id="bar-imb50" style="width:50%;background:var(--accent-purple);"></div></div>
+      </div>
+      <div class="gauge-box">
+        <div class="gauge-head"><span>Taker Buy Ratio (60s)</span><strong id="g-tbr">50.0%</strong></div>
+        <div class="bar-track"><div class="bar-fill" id="bar-tbr" style="width:50%;background:var(--accent-amber);"></div></div>
+      </div>
+    </div>
+    <canvas id="canvas-imbalance" style="height: 195px;"></canvas>
+  </div>
+
+  <div class="panel" style="margin-bottom: 14px;">
+    <div class="panel-header">
+      <div class="panel-title">4. Tabela Porównawcza Wszystkich Strategii HFT (Uwzględnia Realistyczne Maker Fills i Prowizje)</div>
+      <div class="panel-badge">Porównanie na pełnym zbiorze</div>
+    </div>
+    <div class="table-wrap">
+      <table id="table-strategies">
+        <thead>
+          <tr>
+            <th>Strategia</th>
+            <th>Tryb</th>
+            <th>Transakcje</th>
+            <th>Win Rate %</th>
+            <th>Gross PnL (bps)</th>
+            <th>Prowizje (bps)</th>
+            <th>Net PnL (bps)</th>
+            <th>Net USD ($10k)</th>
+            <th>Profit Factor</th>
+            <th>Max DD (bps)</th>
+            <th>Sharpe</th>
+            <th>Śr. Czas (s)</th>
+          </tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="bottom-grid">
+    <div class="panel">
+      <div class="panel-header">
+        <div class="panel-title">5. Dziennik Wykonanych Transakcji (Trade Blotter wybranej strategii)</div>
+        <div class="panel-badge" id="badge-trades-count">0 transakcji</div>
+      </div>
+      <div class="table-wrap">
+        <table id="table-trades">
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>Strona</th>
+              <th>Cena Wejścia</th>
+              <th>Cena Wyjścia</th>
+              <th>Czas (s)</th>
+              <th>Powód Wyjścia</th>
+              <th>Gross (bps)</th>
+              <th>Fee (bps)</th>
+              <th>Net (bps)</th>
+              <th>Net ($)</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-header">
+        <div class="panel-title">6. Macierz Wzorców Alpha (Średni Edge w bps i Win Rate % w horyzoncie 5s–300s)</div>
+        <div class="panel-badge">Microstructure Scorecard</div>
+      </div>
+      <div class="table-wrap">
+        <table id="table-patterns">
+          <thead>
+            <tr>
+              <th>Wzorzec Mikrostruktury</th>
+              <th>Kierunek</th>
+              <th>Sygnały</th>
+              <th>Edge 5s</th>
+              <th>Edge 30s</th>
+              <th>Win 30s</th>
+              <th>Edge 60s</th>
+              <th>Edge 300s</th>
+              <th>Win 300s</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let refreshTimer = null;
+
+    function fmtSigned(val, decimals = 2, suffix = "") {
+      const n = Number(val || 0);
+      const sign = n > 0 ? "+" : "";
+      return sign + n.toFixed(decimals) + suffix;
+    }
+
+    function colorClass(val) {
+      const n = Number(val || 0);
+      if (n > 0) return "pos";
+      if (n < 0) return "neg";
+      return "";
+    }
+
+    function setupCanvas(canvas) {
+      const dpr = window.devicePixelRatio || 1;
+      const rect = canvas.getBoundingClientRect();
+      canvas.width = rect.width * dpr;
+      canvas.height = rect.height * dpr;
+      const ctx = canvas.getContext("2d");
+      ctx.scale(dpr, dpr);
+      return { ctx, w: rect.width, h: rect.height };
+    }
+
+    function drawPriceChart(series, trades) {
+      const canvas = document.getElementById("canvas-price");
+      const { ctx, w, h } = setupCanvas(canvas);
+      ctx.clearRect(0, 0, w, h);
+
+      const prices = series.midPrice || [];
+      const tsList = series.ts || [];
+      if (prices.length < 2) return;
+
+      const padL = 58, padR = 18, padT = 18, padB = 26;
+      const plotW = w - padL - padR;
+      const plotH = h - padT - padB;
+
+      const minP = Math.min(...prices);
+      const maxP = Math.max(...prices);
+      const spanP = Math.max(1.0, maxP - minP);
+      const minTs = tsList[0];
+      const maxTs = tsList[tsList.length - 1];
+      const spanTs = Math.max(1, maxTs - minTs);
+
+      ctx.strokeStyle = "#1e293b";
+      ctx.lineWidth = 1;
+      ctx.fillStyle = "#9ca3af";
+      ctx.font = "10px monospace";
+      for (let i = 0; i <= 4; i++) {
+        const y = padT + (plotH * i) / 4;
+        const pVal = maxP - (spanP * i) / 4;
+        ctx.beginPath();
+        ctx.moveTo(padL, y);
+        ctx.lineTo(w - padR, y);
+        ctx.stroke();
+        ctx.fillText(pVal.toFixed(1), 6, y + 3);
+      }
+
+      ctx.strokeStyle = "#38bdf8";
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      for (let i = 0; i < prices.length; i++) {
+        const x = padL + ((tsList[i] - minTs) / spanTs) * plotW;
+        const y = padT + ((maxP - prices[i]) / spanP) * plotH;
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+
+      (trades || []).forEach((t) => {
+        const ex = padL + ((t.entry_ts - minTs) / spanTs) * plotW;
+        const ey = padT + ((maxP - t.entry_px) / spanP) * plotH;
+        const xx = padL + ((t.exit_ts - minTs) / spanTs) * plotW;
+        const xy = padT + ((maxP - t.exit_px) / spanP) * plotH;
+
+        ctx.strokeStyle = t.net_bps >= 0 ? "rgba(16,185,129,0.75)" : "rgba(244,63,94,0.75)";
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.moveTo(ex, ey);
+        ctx.lineTo(xx, xy);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        ctx.fillStyle = t.side === "LONG" ? "#10b981" : "#f43f5e";
+        ctx.beginPath();
+        ctx.arc(ex, ey, 4.5, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.strokeStyle = "#ffffff";
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.arc(xx, xy, 4.0, 0, Math.PI * 2);
+        ctx.stroke();
+      });
+    }
+
+    function drawEquityChart(eqCurve) {
+      const canvas = document.getElementById("canvas-equity");
+      const { ctx, w, h } = setupCanvas(canvas);
+      ctx.clearRect(0, 0, w, h);
+
+      const padL = 52, padR = 18, padT = 18, padB = 26;
+      const plotW = w - padL - padR;
+      const plotH = h - padT - padB;
+
+      const pts = [{ trade_num: 0, cum_gross_bps: 0, cum_net_bps: 0 }, ...(eqCurve || [])];
+      const allVals = pts.flatMap((p) => [p.cum_gross_bps, p.cum_net_bps, 0]);
+      const minV = Math.min(...allVals) - 4;
+      const maxV = Math.max(...allVals) + 4;
+      const spanV = Math.max(1, maxV - minV);
+
+      ctx.strokeStyle = "#1e293b";
+      ctx.fillStyle = "#9ca3af";
+      ctx.font = "10px monospace";
+      for (let i = 0; i <= 4; i++) {
+        const y = padT + (plotH * i) / 4;
+        const v = maxV - (spanV * i) / 4;
+        ctx.beginPath();
+        ctx.moveTo(padL, y);
+        ctx.lineTo(w - padR, y);
+        ctx.stroke();
+        ctx.fillText(fmtSigned(v, 1), 6, y + 3);
+      }
+
+      const zeroY = padT + ((maxV - 0) / spanV) * plotH;
+      ctx.strokeStyle = "#475569";
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.moveTo(padL, zeroY);
+      ctx.lineTo(w - padR, zeroY);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      function plotLine(key, color, width) {
+        ctx.strokeStyle = color;
+        ctx.lineWidth = width;
+        ctx.beginPath();
+        pts.forEach((p, idx) => {
+          const x = padL + (idx / Math.max(1, pts.length - 1)) * plotW;
+          const y = padT + ((maxV - p[key]) / spanV) * plotH;
+          if (idx === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        });
+        ctx.stroke();
+      }
+
+      plotLine("cum_gross_bps", "#38bdf8", 1.8);
+      plotLine("cum_net_bps", "#10b981", 2.6);
+
+      pts.forEach((p, idx) => {
+        const x = padL + (idx / Math.max(1, pts.length - 1)) * plotW;
+        const y = padT + ((maxV - p.cum_net_bps) / spanV) * plotH;
+        ctx.fillStyle = p.cum_net_bps >= 0 ? "#10b981" : "#f43f5e";
+        ctx.beginPath();
+        ctx.arc(x, y, 3.5, 0, Math.PI * 2);
+        ctx.fill();
+      });
+
+      ctx.fillStyle = "#38bdf8";
+      ctx.fillText("── Gross PnL (bps)", padL + 8, padT + 12);
+      ctx.fillStyle = "#10b981";
+      ctx.fillText("── Net PnL po prowizjach (bps)", padL + 130, padT + 12);
+    }
+
+    function drawImbalanceChart(series) {
+      const canvas = document.getElementById("canvas-imbalance");
+      const { ctx, w, h } = setupCanvas(canvas);
+      ctx.clearRect(0, 0, w, h);
+
+      const imb10 = series.imbalanceTop10 || [];
+      const imb50 = series.imbalanceTop50 || [];
+      if (imb10.length < 2) return;
+
+      const padL = 48, padR = 18, padT = 14, padB = 20;
+      const plotW = w - padL - padR;
+      const plotH = h - padT - padB;
+
+      ctx.strokeStyle = "#1e293b";
+      ctx.fillStyle = "#9ca3af";
+      ctx.font = "10px monospace";
+      [-1.0, -0.5, 0.0, 0.5, 1.0].forEach((val) => {
+        const y = padT + ((1.0 - val) / 2.0) * plotH;
+        ctx.beginPath();
+        ctx.moveTo(padL, y);
+        ctx.lineTo(w - padR, y);
+        ctx.stroke();
+        ctx.fillText(val.toFixed(1), 8, y + 3);
+      });
+
+      function plotImb(arr, color, width) {
+        ctx.strokeStyle = color;
+        ctx.lineWidth = width;
+        ctx.beginPath();
+        for (let i = 0; i < arr.length; i++) {
+          const x = padL + (i / (arr.length - 1)) * plotW;
+          const y = padT + ((1.0 - arr[i]) / 2.0) * plotH;
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+      }
+
+      plotImb(imb50, "#a855f7", 1.5);
+      plotImb(imb10, "#10b981", 1.5);
+
+      ctx.fillStyle = "#10b981";
+      ctx.fillText("── Imbalance Top 10", padL + 8, padT + 12);
+      ctx.fillStyle = "#a855f7";
+      ctx.fillText("── Imbalance Top 50 (Deep Book)", padL + 145, padT + 12);
+    }
+
+    function updateGauge(idVal, idBar, val, isSignedUnit = true) {
+      const elVal = document.getElementById(idVal);
+      const elBar = document.getElementById(idBar);
+      if (isSignedUnit) {
+        elVal.textContent = fmtSigned(val, 3);
+        elVal.className = colorClass(val);
+        const pct = Math.max(0, Math.min(100, ((Number(val) + 1) / 2) * 100));
+        elBar.style.width = pct + "%";
+      } else {
+        const pct = Math.max(0, Math.min(100, Number(val) * 100));
+        elVal.textContent = pct.toFixed(1) + "%";
+        elBar.style.width = pct + "%";
+      }
+    }
+
+    async function fetchDashboard(forceRefresh = false) {
+      const strat = document.getElementById("ctrl-strategy").value;
+      const mode = document.getElementById("ctrl-mode").value;
+      const fee = document.getElementById("ctrl-fee").value;
+      const tp = document.getElementById("ctrl-tp").value;
+      const sl = document.getElementById("ctrl-sl").value;
+      const holdSec = Number(document.getElementById("ctrl-hold").value || 600);
+      const lat = document.getElementById("ctrl-lat").value;
+
+      const qs = new URLSearchParams({
+        strategy: strat,
+        mode: mode,
+        maker_fee_bps: fee,
+        tp_bps: tp,
+        sl_bps: sl,
+        max_hold_ms: String(holdSec * 1000),
+        latency_ms: lat,
+        refresh: forceRefresh ? "1" : "0",
+      });
+
+      let data = null;
+      try {
+        const res = await fetch("/api/snapshot?" + qs.toString());
+        data = await res.json();
+      } catch (err) {
+        if (window.__INITIAL_SNAPSHOT__) {
+          data = window.__INITIAL_SNAPSHOT__;
+        } else {
+          document.getElementById("server-status").textContent = "Tryb offline — uruchom dashboard.py";
+          return;
+        }
+      }
+      if (data.status !== "ok") {
+        document.getElementById("server-status").textContent = "Oczekiwanie na dane Parquet...";
+        return;
+      }
+
+      const latest = data.latest;
+      const obHealth = (data.health && data.health.orderbook) || {};
+      const trHealth = (data.health && data.health.trades) || {};
+      const liqHealth = (data.health && data.health.liquidations) || {};
+
+      document.getElementById("server-status").textContent =
+        "Ostatnia synchronizacja: " + new Date(data.server_ts).toLocaleTimeString() +
+        " | Sesje (Snapshots): " + (obHealth.snapshots || 0);
+
+      document.getElementById("kpi-mid").textContent = "$" + latest.midPrice.toLocaleString("en-US", { minimumFractionDigits: 2 });
+      document.getElementById("kpi-micro").textContent =
+        "Micro: $" + latest.microPrice.toFixed(2) + " (" + fmtSigned(latest.microPricePremiumBps, 4, " bps") + ")";
+
+      document.getElementById("kpi-ticks").textContent = Number(data.total_ticks).toLocaleString("pl-PL") + " ticków";
+      document.getElementById("kpi-streams").textContent =
+        "Trades: " + Number(trHealth.rows || 0).toLocaleString("pl-PL") +
+        " | Liquidations: " + Number(liqHealth.rows || 0);
+
+      document.getElementById("kpi-latency").textContent =
+        "P50: " + (obHealth.latency_p50_ms || 0) + " ms | P95: " + (obHealth.latency_p95_ms || 0) + " ms";
+      const hours = ((obHealth.duration_sec || 0) / 3600).toFixed(2);
+      document.getElementById("kpi-duration").textContent =
+        "Czas nagrań: " + hours + " godz. (" + (obHealth.duration_sec || 0) + "s)";
+
+      const activeSum =
+        (data.strategy_summaries || []).find((s) => s.strategy === strat) ||
+        (data.strategy_summaries || [])[0] ||
+        {};
+
+      const netEl = document.getElementById("kpi-net-bps");
+      netEl.textContent = fmtSigned(activeSum.net_bps, 2, " bps");
+      netEl.className = "kpi-value " + colorClass(activeSum.net_bps);
+      document.getElementById("kpi-net-usd").textContent =
+        "Zysk ($10k): " + fmtSigned(activeSum.net_usd, 2, " USD") +
+        " | Gross: " + fmtSigned(activeSum.gross_bps, 2, " bps");
+
+      const pfEl = document.getElementById("kpi-pf");
+      pfEl.textContent = "PF: " + Number(activeSum.profit_factor || 0).toFixed(2);
+      pfEl.className = "kpi-value " + (Number(activeSum.profit_factor || 0) >= 1.0 ? "pos" : "neg");
+      document.getElementById("kpi-winrate").textContent =
+        "Win Rate: " + Number(activeSum.win_rate_pct || 0).toFixed(1) + "% (" + (activeSum.trades || 0) + " transakcji)";
+
+      const shEl = document.getElementById("kpi-sharpe");
+      shEl.textContent = "Sharpe: " + Number(activeSum.sharpe || 0).toFixed(2);
+      shEl.className = "kpi-value " + colorClass(activeSum.sharpe);
+      document.getElementById("kpi-dd").textContent =
+        "Max Drawdown: -" + Number(activeSum.max_dd_bps || 0).toFixed(2) + " bps";
+
+      updateGauge("g-imb1", "bar-imb1", latest.imbalanceTop1, true);
+      updateGauge("g-imb10", "bar-imb10", latest.imbalanceTop10, true);
+      updateGauge("g-imb50", "bar-imb50", latest.imbalanceTop50, true);
+      updateGauge("g-tbr", "bar-tbr", latest.takerBuyRatio60s, false);
+
+      drawPriceChart(data.chart_series, data.trades);
+      drawEquityChart(data.equity_curve);
+      drawImbalanceChart(data.chart_series);
+
+      const stratTbody = document.querySelector("#table-strategies tbody");
+      stratTbody.innerHTML = "";
+      (data.strategy_summaries || []).forEach((s) => {
+        const tr = document.createElement("tr");
+        if (s.strategy === strat) {
+          tr.style.backgroundColor = "rgba(56, 189, 248, 0.12)";
+        }
+        tr.innerHTML = `
+          <td><strong>${s.strategy}</strong></td>
+          <td>${s.mode}</td>
+          <td>${s.trades}</td>
+          <td>${Number(s.win_rate_pct).toFixed(1)}%</td>
+          <td class="${colorClass(s.gross_bps)}">${fmtSigned(s.gross_bps, 2)}</td>
+          <td>${Number(s.fees_bps).toFixed(2)}</td>
+          <td class="${colorClass(s.net_bps)}"><strong>${fmtSigned(s.net_bps, 2)}</strong></td>
+          <td class="${colorClass(s.net_usd)}"><strong>${fmtSigned(s.net_usd, 2, " $")}</strong></td>
+          <td class="${s.profit_factor >= 1 ? 'pos' : 'neg'}">${Number(s.profit_factor).toFixed(2)}</td>
+          <td>${Number(s.max_dd_bps).toFixed(2)}</td>
+          <td class="${colorClass(s.sharpe)}">${Number(s.sharpe).toFixed(2)}</td>
+          <td>${Number(s.avg_hold_sec).toFixed(1)}s</td>
+        `;
+        stratTbody.appendChild(tr);
+      });
+
+      const tradesTbody = document.querySelector("#table-trades tbody");
+      tradesTbody.innerHTML = "";
+      const tradesList = data.trades || [];
+      document.getElementById("badge-trades-count").textContent = tradesList.length + " transakcji";
+      tradesList.slice().reverse().forEach((t, idx) => {
+        const tr = document.createElement("tr");
+        const sideBadge = t.side === "LONG"
+          ? `<span class="badge-long">LONG</span>`
+          : `<span class="badge-short">SHORT</span>`;
+        tr.innerHTML = `
+          <td>${tradesList.length - idx}</td>
+          <td>${sideBadge}</td>
+          <td>$${Number(t.entry_px).toFixed(1)}</td>
+          <td>$${Number(t.exit_px).toFixed(1)}</td>
+          <td>${(Number(t.hold_ms) / 1000).toFixed(1)}s</td>
+          <td>${t.exit_reason}</td>
+          <td class="${colorClass(t.gross_bps)}">${fmtSigned(t.gross_bps, 2)}</td>
+          <td>${Number(t.fee_bps).toFixed(1)}</td>
+          <td class="${colorClass(t.net_bps)}"><strong>${fmtSigned(t.net_bps, 2)}</strong></td>
+          <td class="${colorClass(t.net_usd)}">${fmtSigned(t.net_usd, 2, "$")}</td>
+        `;
+        tradesTbody.appendChild(tr);
+      });
+
+      const patTbody = document.querySelector("#table-patterns tbody");
+      patTbody.innerHTML = "";
+      (data.alpha_patterns || []).forEach((p) => {
+        const tr = document.createElement("tr");
+        const sideBadge = p.side === "LONG"
+          ? `<span class="badge-long">LONG</span>`
+          : `<span class="badge-short">SHORT</span>`;
+        tr.innerHTML = `
+          <td><strong>${p.pattern}</strong></td>
+          <td>${sideBadge}</td>
+          <td>${p.signals}</td>
+          <td class="${colorClass(p.edge_5s_bps)}">${fmtSigned(p.edge_5s_bps, 2)}</td>
+          <td class="${colorClass(p.edge_30s_bps)}">${fmtSigned(p.edge_30s_bps, 2)}</td>
+          <td>${Number(p.win_30s_pct).toFixed(1)}%</td>
+          <td class="${colorClass(p.edge_60s_bps)}">${fmtSigned(p.edge_60s_bps, 2)}</td>
+          <td class="${colorClass(p.edge_300s_bps)}"><strong>${fmtSigned(p.edge_300s_bps, 2)}</strong></td>
+          <td><strong>${Number(p.win_300s_pct).toFixed(1)}%</strong></td>
+        `;
+        patTbody.appendChild(tr);
+      });
+    }
+
+    function configureAutoRefresh() {
+      if (refreshTimer) clearInterval(refreshTimer);
+      const ms = Number(document.getElementById("ctrl-refresh").value || 0);
+      if (ms > 0) {
+        refreshTimer = setInterval(() => fetchDashboard(false), ms);
+      }
+    }
+
+    document.getElementById("ctrl-refresh").addEventListener("change", configureAutoRefresh);
+    document.getElementById("ctrl-strategy").addEventListener("change", () => fetchDashboard(false));
+    document.getElementById("ctrl-mode").addEventListener("change", () => fetchDashboard(false));
+    window.addEventListener("resize", () => fetchDashboard(false));
+
+    fetchDashboard(true);
+    configureAutoRefresh();
+  </script>
+</body>
+</html>
