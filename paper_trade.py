@@ -131,6 +131,8 @@ async def replay_stream(data_dir: Path, config_file: Path) -> None:
         ob_rec = {
             "bestBid": r["bestBid"],
             "bestAsk": r["bestAsk"],
+            "bidVolTop1": r.get("bidVolTop1", 20.0),
+            "askVolTop1": r.get("askVolTop1", 20.0),
             "session_end_ts": r.get("session_end_ts", int(r["ts"]) + 999999),
         }
         sig_rec = {
@@ -145,7 +147,7 @@ async def replay_stream(data_dir: Path, config_file: Path) -> None:
         if r.get("tradeMinPx") is not None:
             tr_closed = engine.on_trade(
                 px=float(r["tradeMinPx"]),
-                sz=1.0,
+                sz=float(r.get("sellVolBucket", 0.0)),
                 side="sell",
                 ts=int(r["ts"]),
             )
@@ -154,7 +156,7 @@ async def replay_stream(data_dir: Path, config_file: Path) -> None:
         if r.get("tradeMaxPx") is not None:
             tr_closed = engine.on_trade(
                 px=float(r["tradeMaxPx"]),
-                sz=1.0,
+                sz=float(r.get("buyVolBucket", 0.0)),
                 side="buy",
                 ts=int(r["ts"]),
             )

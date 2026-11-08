@@ -42,6 +42,19 @@ def parse_args() -> argparse.Namespace:
         default=Path("./data"),
         help="Output directory for Parquet files",
     )
+    parser.add_argument(
+        "--exec-mode",
+        type=str,
+        default="DRY_RUN",
+        choices=["DRY_RUN", "DEMO", "LIVE"],
+        help="OKX V5 Execution Mode (DRY_RUN, DEMO, or LIVE)",
+    )
+    parser.add_argument(
+        "--contracts",
+        type=int,
+        default=1,
+        help="Number of BTC-USDT-SWAP contracts per order (1 contract = 0.01 BTC)",
+    )
     return parser.parse_args()
 
 
@@ -52,6 +65,8 @@ async def main() -> None:
         orderbook_depth=args.depth,
         flush_interval_sec=args.flush_interval,
         data_dir=args.data_dir,
+        exec_mode=args.exec_mode,
+        contracts=args.contracts,
     )
     client = OKXMarketDataClient(config)
 

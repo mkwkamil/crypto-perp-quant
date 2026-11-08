@@ -3,925 +3,2192 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>OKX HFT Quantitative Command Center — BTC-USDT-SWAP</title>
+  <title>OKX Pro Quant Admin // Centrum Dowodzenia HFT & Algorytmów 1–30m</title>
   <style>
     :root {
-      --bg-primary: #090d16;
-      --bg-panel: #111827;
-      --bg-panel-alt: #172033;
-      --border-color: #24324b;
-      --text-main: #e5e7eb;
-      --text-muted: #9ca3af;
-      --accent-blue: #38bdf8;
-      --accent-green: #10b981;
-      --accent-red: #f43f5e;
-      --accent-amber: #f59e0b;
-      --accent-purple: #a855f7;
+      --bg-root: #07080a;
+      --bg-panel: #0f1116;
+      --bg-card: #14171f;
+      --bg-elevated: #1b1f2a;
+      --bg-hover: #222736;
+      --border-subtle: #202532;
+      --border-strong: #2e3548;
+      --text-primary: #f2f5f9;
+      --text-secondary: #9aa4b8;
+      --text-muted: #636d82;
+      --okx-green: #00c076;
+      --okx-green-dim: rgba(0, 192, 118, 0.14);
+      --okx-red: #ff4d4f;
+      --okx-red-dim: rgba(255, 77, 79, 0.14);
+      --okx-gold: #f5b800;
+      --okx-gold-dim: rgba(245, 184, 0, 0.14);
+      --okx-cyan: #00b4d8;
+      --okx-cyan-dim: rgba(0, 180, 216, 0.14);
+      --okx-purple: #8b5cf6;
+      --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      --font-mono: 'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace;
     }
+
     * {
       box-sizing: border-box;
       margin: 0;
       padding: 0;
     }
+
     body {
-      background-color: var(--bg-primary);
-      color: var(--text-main);
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "JetBrains Mono", monospace;
+      background-color: var(--bg-root);
+      color: var(--text-primary);
+      font-family: var(--font-sans);
       font-size: 13px;
       line-height: 1.45;
-      padding: 14px 18px 36px;
+      overflow-x: hidden;
     }
-    .header-bar {
+
+    /* TOPBAR */
+    .topbar {
       display: flex;
-      flex-wrap: wrap;
+      align-items: center;
       justify-content: space-between;
-      align-items: center;
-      background: linear-gradient(90deg, #0f172a 0%, #1e293b 100%);
-      border: 1px solid var(--border-color);
-      border-radius: 8px;
-      padding: 12px 18px;
-      margin-bottom: 14px;
-      gap: 12px;
+      padding: 10px 20px;
+      background: linear-gradient(180deg, #12151c 0%, #0b0d12 100%);
+      border-bottom: 1px solid var(--border-subtle);
+      position: sticky;
+      top: 0;
+      z-index: 100;
+      gap: 14px;
+      flex-wrap: wrap;
     }
-    .brand-title {
+
+    .brand-cluster {
       display: flex;
       align-items: center;
       gap: 12px;
     }
-    .live-dot {
-      width: 10px;
-      height: 10px;
-      border-radius: 50%;
-      background-color: var(--accent-green);
-      box-shadow: 0 0 10px var(--accent-green);
-      animation: pulse 1.8s infinite;
+
+    .okx-logo {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      background: #ffffff;
+      color: #000000;
+      font-weight: 900;
+      font-size: 13px;
+      letter-spacing: 1px;
+      padding: 4px 9px;
+      border-radius: 4px;
     }
-    @keyframes pulse {
-      0%, 100% { opacity: 1; transform: scale(1); }
-      50% { opacity: 0.45; transform: scale(0.88); }
-    }
-    .brand-title h1 {
-      font-size: 16px;
+
+    .brand-title {
       font-weight: 700;
-      letter-spacing: 0.4px;
-      color: #f8fafc;
+      font-size: 15px;
+      letter-spacing: -0.2px;
+      color: var(--text-primary);
     }
+
     .brand-sub {
       font-size: 11px;
-      color: var(--accent-blue);
-      font-weight: 600;
+      color: var(--text-muted);
+      font-family: var(--font-mono);
     }
-    .controls-bar {
+
+    .top-ticker-strip {
       display: flex;
-      flex-wrap: wrap;
       align-items: center;
-      gap: 10px;
-      background-color: var(--bg-panel);
-      border: 1px solid var(--border-color);
-      border-radius: 8px;
-      padding: 10px 14px;
-      margin-bottom: 14px;
+      gap: 18px;
+      background: var(--bg-panel);
+      border: 1px solid var(--border-subtle);
+      padding: 6px 14px;
+      border-radius: 6px;
+      flex-wrap: wrap;
     }
-    .ctrl-group {
+
+    .ticker-item {
       display: flex;
       flex-direction: column;
-      gap: 3px;
     }
-    .ctrl-group label {
+
+    .ticker-label {
       font-size: 10px;
       text-transform: uppercase;
-      color: var(--text-muted);
       letter-spacing: 0.5px;
+      color: var(--text-muted);
     }
-    .ctrl-group select,
-    .ctrl-group input {
-      background-color: var(--bg-panel-alt);
-      border: 1px solid var(--border-color);
-      color: var(--text-main);
-      padding: 5px 8px;
-      border-radius: 5px;
-      font-size: 12px;
-      font-family: inherit;
-      min-width: 82px;
+
+    .ticker-val {
+      font-family: var(--font-mono);
+      font-size: 13px;
+      font-weight: 700;
     }
-    .btn-primary {
-      background-color: #0284c7;
-      color: #ffffff;
-      border: 1px solid #38bdf8;
-      padding: 7px 14px;
-      border-radius: 5px;
+
+    .top-controls {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 10px;
+      border-radius: 999px;
+      font-size: 11px;
       font-weight: 600;
+      font-family: var(--font-mono);
+      background: var(--okx-green-dim);
+      color: var(--okx-green);
+      border: 1px solid rgba(0, 192, 118, 0.35);
+    }
+
+    .pulse-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--okx-green);
+      box-shadow: 0 0 8px var(--okx-green);
+      animation: pulse 1.8s infinite;
+    }
+
+    @keyframes pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(0.85); }
+    }
+
+    /* NAVIGATION TABS */
+    .nav-tabs {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      padding: 0 20px;
+      background: var(--bg-panel);
+      border-bottom: 1px solid var(--border-subtle);
+      overflow-x: auto;
+    }
+
+    .nav-tab {
+      background: transparent;
+      border: none;
+      color: var(--text-secondary);
+      font-family: var(--font-sans);
+      font-size: 13px;
+      font-weight: 600;
+      padding: 12px 18px;
       cursor: pointer;
-      font-size: 12px;
-      margin-top: 13px;
-      transition: background 0.15s;
+      border-bottom: 2px solid transparent;
+      transition: all 0.16s ease;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      white-space: nowrap;
     }
-    .btn-primary:hover {
-      background-color: #0369a1;
+
+    .nav-tab:hover {
+      color: var(--text-primary);
+      background: rgba(255, 255, 255, 0.02);
     }
+
+    .nav-tab.active {
+      color: var(--okx-gold);
+      border-bottom-color: var(--okx-gold);
+      background: linear-gradient(180deg, transparent 0%, rgba(245, 184, 0, 0.06) 100%);
+    }
+
+    .tab-badge {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      padding: 2px 6px;
+      border-radius: 4px;
+      background: var(--bg-elevated);
+      color: var(--text-secondary);
+    }
+
+    .nav-tab.active .tab-badge {
+      background: var(--okx-gold-dim);
+      color: var(--okx-gold);
+    }
+
+    /* MAIN CONTAINER & TAB VIEWS */
+    .workspace {
+      padding: 16px 20px 36px;
+      max-width: 1920px;
+      margin: 0 auto;
+    }
+
+    .tab-pane {
+      display: none;
+    }
+
+    .tab-pane.active {
+      display: block;
+    }
+
+    /* KPI GRID */
     .kpi-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
       gap: 10px;
       margin-bottom: 14px;
     }
+
     .kpi-card {
-      background-color: var(--bg-panel);
-      border: 1px solid var(--border-color);
+      background: var(--bg-card);
+      border: 1px solid var(--border-subtle);
       border-radius: 8px;
-      padding: 10px 13px;
+      padding: 12px 14px;
+      position: relative;
+      overflow: hidden;
     }
-    .kpi-label {
-      font-size: 10px;
+
+    .kpi-card::before {
+      content: '';
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 3px;
+      height: 100%;
+      background: var(--border-strong);
+    }
+
+    .kpi-card.bull::before { background: var(--okx-green); }
+    .kpi-card.bear::before { background: var(--okx-red); }
+    .kpi-card.gold::before { background: var(--okx-gold); }
+    .kpi-card.cyan::before { background: var(--okx-cyan); }
+
+    .kpi-title {
+      font-size: 11px;
+      color: var(--text-secondary);
       text-transform: uppercase;
-      color: var(--text-muted);
-      letter-spacing: 0.5px;
+      letter-spacing: 0.4px;
       margin-bottom: 4px;
     }
+
     .kpi-value {
-      font-size: 19px;
+      font-family: var(--font-mono);
+      font-size: 20px;
       font-weight: 700;
-      color: #f8fafc;
+      letter-spacing: -0.4px;
     }
+
     .kpi-sub {
       font-size: 11px;
       color: var(--text-muted);
       margin-top: 3px;
+      font-family: var(--font-mono);
     }
-    .pos { color: var(--accent-green) !important; }
-    .neg { color: var(--accent-red) !important; }
-    .warn { color: var(--accent-amber) !important; }
-    .blue { color: var(--accent-blue) !important; }
 
-    .charts-grid {
+    /* LAYOUT GRIDS */
+    .terminal-grid {
       display: grid;
-      grid-template-columns: 1.35fr 1fr;
+      grid-template-columns: 1fr 370px;
+      gap: 14px;
+    }
+
+    .two-col-grid {
+      display: grid;
+      grid-template-columns: 1.25fr 1fr;
       gap: 14px;
       margin-bottom: 14px;
     }
-    @media (max-width: 1100px) {
-      .charts-grid {
+
+    .three-col-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 14px;
+      margin-bottom: 14px;
+    }
+
+    @media (max-width: 1280px) {
+      .terminal-grid, .two-col-grid, .three-col-grid {
         grid-template-columns: 1fr;
       }
     }
+
+    /* PANEL / CARD */
     .panel {
-      background-color: var(--bg-panel);
-      border: 1px solid var(--border-color);
+      background: var(--bg-card);
+      border: 1px solid var(--border-subtle);
       border-radius: 8px;
-      padding: 12px 14px;
-      display: flex;
-      flex-direction: column;
+      margin-bottom: 14px;
+      overflow: hidden;
     }
+
     .panel-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 14px;
+      background: var(--bg-panel);
+      border-bottom: 1px solid var(--border-subtle);
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .panel-title {
+      font-size: 12px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.6px;
+      color: var(--text-primary);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .panel-body {
+      padding: 14px;
+    }
+
+    /* BUTTONS & INPUTS */
+    .btn {
+      background: var(--bg-elevated);
+      color: var(--text-primary);
+      border: 1px solid var(--border-strong);
+      border-radius: 5px;
+      padding: 6px 12px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s;
+      font-family: var(--font-sans);
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .btn:hover {
+      background: var(--bg-hover);
+      border-color: var(--text-secondary);
+    }
+
+    .btn-primary {
+      background: var(--okx-green);
+      color: #04120b;
+      border-color: var(--okx-green);
+      font-weight: 700;
+    }
+
+    .btn-primary:hover {
+      background: #00d684;
+      border-color: #00d684;
+    }
+
+    .btn-gold {
+      background: var(--okx-gold);
+      color: #140f00;
+      border-color: var(--okx-gold);
+      font-weight: 700;
+    }
+
+    .btn-gold:hover {
+      background: #ffca1a;
+    }
+
+    .btn-sm {
+      padding: 4px 8px;
+      font-size: 11px;
+    }
+
+    .btn.active-zoom {
+      background: var(--okx-cyan-dim);
+      color: var(--okx-cyan);
+      border-color: var(--okx-cyan);
+    }
+
+    select, input[type="number"], input[type="text"] {
+      background: var(--bg-panel);
+      color: var(--text-primary);
+      border: 1px solid var(--border-strong);
+      border-radius: 5px;
+      padding: 6px 10px;
+      font-size: 12px;
+      font-family: var(--font-mono);
+    }
+
+    input[type="range"] {
+      accent-color: var(--okx-gold);
+      width: 100%;
+      cursor: pointer;
+    }
+
+    /* CANVAS CHARTS */
+    .chart-wrap {
+      position: relative;
+      width: 100%;
+      background: #0b0d12;
+      border: 1px solid var(--border-subtle);
+      border-radius: 6px;
+      padding: 8px;
+      margin-bottom: 10px;
+    }
+
+    .chart-header-row {
       display: flex;
       justify-content: space-between;
       align-items: center;
-      margin-bottom: 10px;
-      border-bottom: 1px solid #1e293b;
-      padding-bottom: 6px;
-    }
-    .panel-title {
-      font-size: 13px;
-      font-weight: 700;
-      color: #f1f5f9;
-      letter-spacing: 0.3px;
-    }
-    .panel-badge {
+      margin-bottom: 6px;
       font-size: 11px;
-      padding: 2px 7px;
-      border-radius: 4px;
-      background-color: var(--bg-panel-alt);
-      color: var(--accent-blue);
-      border: 1px solid var(--border-color);
+      color: var(--text-secondary);
+      font-family: var(--font-mono);
     }
+
     canvas {
-      width: 100%;
-      height: 255px;
       display: block;
-      background-color: #0b111e;
-      border-radius: 6px;
-      border: 1px solid #1e293b;
+      width: 100%;
     }
-    .gauges-row {
-      display: grid;
-      grid-template-columns: repeat(4, 1fr);
-      gap: 8px;
+
+    /* ORDERBOOK IMBALANCE BARS */
+    .depth-row {
       margin-bottom: 10px;
     }
-    .gauge-box {
-      background-color: var(--bg-panel-alt);
-      border: 1px solid var(--border-color);
-      border-radius: 6px;
-      padding: 8px 10px;
-    }
-    .gauge-head {
+
+    .depth-label-line {
       display: flex;
       justify-content: space-between;
       font-size: 11px;
-      margin-bottom: 5px;
+      font-family: var(--font-mono);
+      margin-bottom: 4px;
     }
-    .bar-track {
-      width: 100%;
-      height: 7px;
-      background-color: #090d16;
+
+    .depth-track {
+      height: 8px;
+      background: var(--bg-panel);
       border-radius: 4px;
       overflow: hidden;
       position: relative;
+      border: 1px solid var(--border-subtle);
     }
-    .bar-fill {
+
+    .depth-fill {
       height: 100%;
       transition: width 0.25s ease;
     }
-    .table-wrap {
+
+    /* TABLES */
+    .table-scroll {
       overflow-x: auto;
-      max-height: 320px;
+      max-height: 440px;
+      overflow-y: auto;
     }
+
     table {
       width: 100%;
       border-collapse: collapse;
       font-size: 12px;
     }
-    th, td {
-      padding: 7px 10px;
-      text-align: right;
-      border-bottom: 1px solid #1e293b;
-      white-space: nowrap;
-    }
-    th:first-child, td:first-child,
-    th:nth-child(2), td:nth-child(2) {
-      text-align: left;
-    }
+
     th {
-      background-color: var(--bg-panel-alt);
-      color: var(--text-muted);
-      font-size: 10px;
-      text-transform: uppercase;
-      letter-spacing: 0.5px;
+      background: var(--bg-panel);
+      color: var(--text-secondary);
+      font-weight: 600;
+      text-align: left;
+      padding: 9px 10px;
+      border-bottom: 1px solid var(--border-strong);
       position: sticky;
       top: 0;
+      z-index: 5;
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.4px;
     }
+
+    td {
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--border-subtle);
+      font-family: var(--font-mono);
+    }
+
     tr:hover td {
-      background-color: rgba(56, 189, 248, 0.05);
+      background: rgba(255, 255, 255, 0.025);
     }
+
+    tr.selected-row td {
+      background: rgba(245, 184, 0, 0.09);
+    }
+
+    /* BADGES & COLORS */
+    .text-green { color: var(--okx-green) !important; }
+    .text-red { color: var(--okx-red) !important; }
+    .text-gold { color: var(--okx-gold) !important; }
+    .text-cyan { color: var(--okx-cyan) !important; }
+    .text-muted { color: var(--text-muted) !important; }
+
+    .badge {
+      display: inline-block;
+      padding: 2px 7px;
+      border-radius: 4px;
+      font-size: 10px;
+      font-weight: 700;
+      font-family: var(--font-mono);
+    }
+
     .badge-long {
-      background: rgba(16, 185, 129, 0.16);
-      color: #34d399;
-      padding: 2px 6px;
-      border-radius: 4px;
-      font-weight: 700;
-      font-size: 10px;
+      background: var(--okx-green-dim);
+      color: var(--okx-green);
+      border: 1px solid rgba(0, 192, 118, 0.35);
     }
+
     .badge-short {
-      background: rgba(244, 63, 94, 0.16);
-      color: #fb7185;
-      padding: 2px 6px;
-      border-radius: 4px;
-      font-weight: 700;
-      font-size: 10px;
+      background: var(--okx-red-dim);
+      color: var(--okx-red);
+      border: 1px solid rgba(255, 77, 79, 0.35);
     }
-    .bottom-grid {
+
+    .badge-gold {
+      background: var(--okx-gold-dim);
+      color: var(--okx-gold);
+      border: 1px solid rgba(245, 184, 0, 0.35);
+    }
+
+    .badge-cyan {
+      background: var(--okx-cyan-dim);
+      color: var(--okx-cyan);
+      border: 1px solid rgba(0, 180, 216, 0.35);
+    }
+
+    /* HEATMAP 5x5 */
+    .heatmap-grid {
       display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 14px;
-      margin-top: 14px;
+      grid-template-columns: 145px repeat(5, 1fr);
+      gap: 5px;
+      font-family: var(--font-mono);
+      font-size: 11px;
     }
-    @media (max-width: 1100px) {
-      .bottom-grid {
-        grid-template-columns: 1fr;
-      }
+
+    .hm-header {
+      background: var(--bg-panel);
+      padding: 7px 6px;
+      text-align: center;
+      color: var(--text-secondary);
+      border-radius: 4px;
+      font-size: 10px;
+      border: 1px solid var(--border-subtle);
+    }
+
+    .hm-row-label {
+      background: var(--bg-panel);
+      padding: 8px;
+      display: flex;
+      align-items: center;
+      color: var(--text-secondary);
+      border-radius: 4px;
+      font-size: 10px;
+      border: 1px solid var(--border-subtle);
+    }
+
+    .hm-cell {
+      padding: 8px 6px;
+      border-radius: 5px;
+      text-align: center;
+      border: 1px solid var(--border-subtle);
+      transition: transform 0.12s;
+    }
+
+    .hm-cell:hover {
+      transform: scale(1.03);
+      border-color: var(--text-primary);
+    }
+
+    /* FORM CONTROLS GRID */
+    .controls-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
+      gap: 12px;
+    }
+
+    .control-group {
+      background: var(--bg-panel);
+      border: 1px solid var(--border-subtle);
+      padding: 10px 12px;
+      border-radius: 6px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .control-label {
+      display: flex;
+      justify-content: space-between;
+      font-size: 11px;
+      color: var(--text-secondary);
+      font-weight: 600;
+    }
+
+    .asset-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+      gap: 10px;
+    }
+
+    .asset-box {
+      background: var(--bg-panel);
+      border: 1px solid var(--border-subtle);
+      border-radius: 6px;
+      padding: 10px 12px;
+    }
+
+    .toast-banner {
+      position: fixed;
+      bottom: 20px;
+      right: 20px;
+      background: #141923;
+      border: 1px solid var(--okx-green);
+      color: var(--text-primary);
+      padding: 12px 18px;
+      border-radius: 8px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      box-shadow: 0 10px 30px rgba(0,0,0,0.65);
+      display: none;
+      z-index: 999;
+    }
+
+    .guide-card {
+      background: var(--bg-panel);
+      border: 1px solid var(--border-subtle);
+      border-radius: 8px;
+      padding: 14px;
+      margin-bottom: 12px;
+    }
+
+    .guide-card h4 {
+      color: var(--okx-gold);
+      margin-bottom: 6px;
+      font-size: 13px;
     }
   </style>
 </head>
 <body>
 
-  <div class="header-bar">
-    <div class="brand-title">
-      <div class="live-dot"></div>
+  <!-- TOPBAR -->
+  <header class="topbar">
+    <div class="brand-cluster">
+      <span class="okx-logo">OKX</span>
       <div>
-        <h1>OKX HFT QUANTITATIVE COMMAND CENTER</h1>
-        <div class="brand-sub">BTC-USDT-SWAP L2 ORDERBOOK (400-DEPTH) • OFI • CVD • LIQUIDATION & WALK-FORWARD ENGINE</div>
+        <div class="brand-title">QUANT ADMIN // HFT &amp; 30-MIN ALGO COMMAND CENTER</div>
+        <div class="brand-sub" id="topSubtitle">EEA Cluster (eea.okx.com) • Synchronized L2 + OrderFlow Engine</div>
       </div>
     </div>
-    <div id="server-status" style="font-size: 12px; color: var(--text-muted);">
-      Ładowanie telemetrii Parquet...
-    </div>
-  </div>
 
-  <div class="controls-bar">
-    <div class="ctrl-group">
-      <label>Aktywna Strategia</label>
-      <select id="ctrl-strategy">
-        <option value="Institutional_Ensemble_Alpha">Institutional_Ensemble_Alpha</option>
-        <option value="Optimized_Best_Config">Optimized_Best_Config (Walk-Forward)</option>
-        <option value="Extreme_Book_Pressure">Extreme_Book_Pressure</option>
-        <option value="Wall_Absorption_Exhaustion">Wall_Absorption_Exhaustion</option>
-        <option value="Liquidation_Cascade_Alpha">Liquidation_Cascade_Alpha</option>
+    <div class="top-ticker-strip">
+      <div class="ticker-item">
+        <span class="ticker-label">BTC Mid / Micro</span>
+        <span class="ticker-val" id="hdrMidPx">$0.00</span>
+      </div>
+      <div class="ticker-item">
+        <span class="ticker-label">Best Bid / Ask</span>
+        <span class="ticker-val" id="hdrBidAsk">$0.00 / $0.00</span>
+      </div>
+      <div class="ticker-item">
+        <span class="ticker-label">Imbalance L2 (10 / 50EMA)</span>
+        <span class="ticker-val" id="hdrImb">0.00 / 0.00</span>
+      </div>
+      <div class="ticker-item">
+        <span class="ticker-label">Trend 5m (300s)</span>
+        <span class="ticker-val" id="hdrTrend">0.00 bps</span>
+      </div>
+      <div class="ticker-item">
+        <span class="ticker-label">Saldo OKX Demo</span>
+        <span class="ticker-val text-gold" id="hdrDemoEq">$455,956.95</span>
+      </div>
+      <div class="ticker-item">
+        <span class="ticker-label">Baza Ticków L2</span>
+        <span class="ticker-val text-cyan" id="hdrTicks">0</span>
+      </div>
+    </div>
+
+    <div class="top-controls">
+      <div class="status-pill" id="connPill">
+        <span class="pulse-dot"></span>
+        <span id="connStatusText">OKX DEMO ONLINE</span>
+      </div>
+      <select id="pollIntervalSelect" title="Częstotliwość odświeżania">
+        <option value="2000">Auto: 2s</option>
+        <option value="5000" selected>Auto: 5s</option>
+        <option value="10000">Auto: 10s</option>
+        <option value="0">Pauza</option>
       </select>
+      <button class="btn btn-primary" onclick="fetchDashboard(true)">Odśwież Teraz</button>
     </div>
-    <div class="ctrl-group">
-      <label>Tryb Egzekucji</label>
-      <select id="ctrl-mode">
-        <option value="MAKER">MAKER (Post-Only Limit)</option>
-        <option value="TAKER">TAKER (Market)</option>
-      </select>
-    </div>
-    <div class="ctrl-group">
-      <label>Maker Fee (bps/strona)</label>
-      <input type="number" id="ctrl-fee" value="2.0" step="0.5" />
-    </div>
-    <div class="ctrl-group">
-      <label>Take Profit (bps)</label>
-      <input type="number" id="ctrl-tp" value="18.0" step="1.0" />
-    </div>
-    <div class="ctrl-group">
-      <label>Stop Loss (bps)</label>
-      <input type="number" id="ctrl-sl" value="25.0" step="1.0" />
-    </div>
-    <div class="ctrl-group">
-      <label>Max Hold (sekundy)</label>
-      <input type="number" id="ctrl-hold" value="600" step="60" />
-    </div>
-    <div class="ctrl-group">
-      <label>Latencja (ms)</label>
-      <input type="number" id="ctrl-lat" value="150" step="50" />
-    </div>
-    <div class="ctrl-group">
-      <label>Auto-Odświeżanie</label>
-      <select id="ctrl-refresh">
-        <option value="5000">Co 5 sekund</option>
-        <option value="10000" selected>Co 10 sekund</option>
-        <option value="0">Wyłączone</option>
-      </select>
-    </div>
-    <button class="btn-primary" onclick="fetchDashboard(true)">Przelicz i Odśwież</button>
-  </div>
+  </header>
 
-  <div class="kpi-grid">
-    <div class="kpi-card">
-      <div class="kpi-label">BTC-USDT-SWAP Mid / Micro Price</div>
-      <div class="kpi-value" id="kpi-mid">--</div>
-      <div class="kpi-sub" id="kpi-micro">Micro-Price: --</div>
-    </div>
-    <div class="kpi-card">
-      <div class="kpi-label">Zebrany Zbiór Danych (Parquet)</div>
-      <div class="kpi-value blue" id="kpi-ticks">--</div>
-      <div class="kpi-sub" id="kpi-streams">Trades: -- | Liq: --</div>
-    </div>
-    <div class="kpi-card">
-      <div class="kpi-label">Latencja Sieciowa i Sesje</div>
-      <div class="kpi-value" id="kpi-latency">--</div>
-      <div class="kpi-sub" id="kpi-duration">Czas: --</div>
-    </div>
-    <div class="kpi-card">
-      <div class="kpi-label">Wynik Netto Strategii (Net PnL)</div>
-      <div class="kpi-value" id="kpi-net-bps">--</div>
-      <div class="kpi-sub" id="kpi-net-usd">Notional $10,000: --</div>
-    </div>
-    <div class="kpi-card">
-      <div class="kpi-label">Skuteczność i Profit Factor</div>
-      <div class="kpi-value" id="kpi-pf">--</div>
-      <div class="kpi-sub" id="kpi-winrate">Win Rate: --</div>
-    </div>
-    <div class="kpi-card">
-      <div class="kpi-label">Sharpe Ratio & Max Drawdown</div>
-      <div class="kpi-value" id="kpi-sharpe">--</div>
-      <div class="kpi-sub" id="kpi-dd">Max DD: --</div>
-    </div>
-  </div>
+  <!-- NAVIGATION TABS -->
+  <nav class="nav-tabs">
+    <button class="nav-tab active" data-tab="tab-terminal" onclick="switchTab('tab-terminal', this)">
+      <span>1. Terminal Live &amp; Wykresy</span>
+      <span class="tab-badge" id="badgeTerminal">LIVE</span>
+    </button>
+    <button class="nav-tab" data-tab="tab-patterns" onclick="switchTab('tab-patterns', this)">
+      <span>2. Skaner Wzorców &amp; Algorytmów (1m–30m)</span>
+      <span class="tab-badge" id="badgePatterns">7 WZORCÓW</span>
+    </button>
+    <button class="nav-tab" data-tab="tab-simulator" onclick="switchTab('tab-simulator', this)">
+      <span>3. Symulator Strategii &amp; Optymalizator</span>
+      <span class="tab-badge" id="badgeSimulator">BACKTEST</span>
+    </button>
+    <button class="nav-tab" data-tab="tab-execution" onclick="switchTab('tab-execution', this)">
+      <span>4. Egzekucja OKX V5 &amp; Risk Guard</span>
+      <span class="tab-badge" id="badgeExec">DEMO API</span>
+    </button>
+    <button class="nav-tab" data-tab="tab-guide" onclick="switchTab('tab-guide', this)">
+      <span>5. Baza Wiedzy &amp; Interpretacja</span>
+      <span class="tab-badge">DOCS</span>
+    </button>
+  </nav>
 
-  <div class="charts-grid">
-    <div class="panel">
-      <div class="panel-header">
-        <div class="panel-title">1. BTC-USDT-SWAP Mid-Price & Mapa Transakcji (Zielony = LONG, Czerwony = SHORT)</div>
-        <div class="panel-badge" id="badge-price-chart">L2 Synchronized</div>
-      </div>
-      <canvas id="canvas-price"></canvas>
-    </div>
+  <!-- MAIN WORKSPACE -->
+  <main class="workspace">
 
-    <div class="panel">
-      <div class="panel-header">
-        <div class="panel-title">2. Krzywa Kapitału Strategii (Skumulowany Gross PnL vs. Net PnL w bps)</div>
-        <div class="panel-badge" id="badge-eq-chart">Strict Maker Fill</div>
+    <!-- ==================== TAB 1: TERMINAL LIVE ==================== -->
+    <section id="tab-terminal" class="tab-pane active">
+      <div class="kpi-grid">
+        <div class="kpi-card bull" id="kpiNetCard">
+          <div class="kpi-title">Skumulowany Wynik Netto</div>
+          <div class="kpi-value text-green" id="kpiNetBps">+0.00 bps</div>
+          <div class="kpi-sub" id="kpiNetUsd">+$0.00 USD (po opłatach Maker)</div>
+        </div>
+        <div class="kpi-card cyan">
+          <div class="kpi-title">Skuteczność (Win Rate)</div>
+          <div class="kpi-value" id="kpiWinRate">0.0%</div>
+          <div class="kpi-sub" id="kpiTradeCount">0 zamkniętych transakcji</div>
+        </div>
+        <div class="kpi-card gold">
+          <div class="kpi-title">Profit Factor &amp; Sharpe</div>
+          <div class="kpi-value text-gold" id="kpiPF">0.00</div>
+          <div class="kpi-sub" id="kpiSharpe">Sharpe: 0.00 | Expectancy: 0.00 bps</div>
+        </div>
+        <div class="kpi-card bear">
+          <div class="kpi-title">Maksymalne Obsunięcie (Max DD)</div>
+          <div class="kpi-value text-red" id="kpiMaxDD">0.00 bps</div>
+          <div class="kpi-sub" id="kpiAvgHold">Śr. czas trwania: 0.0s</div>
+        </div>
+        <div class="kpi-card cyan">
+          <div class="kpi-title">Sygnał Mikrostruktury (Alpha)</div>
+          <div class="kpi-value" id="kpiAlphaState">NEUTRALNY</div>
+          <div class="kpi-sub" id="kpiMicroPrem">Microprice Prem: 0.00 bps</div>
+        </div>
+        <div class="kpi-card gold">
+          <div class="kpi-title">Konto OKX Demo (eea.okx.com)</div>
+          <div class="kpi-value text-gold" id="kpiDemoBalance">$455,956.95</div>
+          <div class="kpi-sub" id="kpiDemoLatency">ACK Latency: 145 ms | Tryb: DEMO</div>
+        </div>
       </div>
-      <canvas id="canvas-equity"></canvas>
-    </div>
-  </div>
 
-  <div class="panel" style="margin-bottom: 14px;">
-    <div class="panel-header">
-      <div class="panel-title">3. Telemetria Mikrostruktury Arkusza L2 (Ostatni Tick & Historia Imbalance Top 10 / Top 50)</div>
-      <div class="panel-badge" id="badge-imb">Depth 50 / 400</div>
-    </div>
-    <div class="gauges-row">
-      <div class="gauge-box">
-        <div class="gauge-head"><span>Imbalance Top 1 (BBO)</span><strong id="g-imb1">0.00</strong></div>
-        <div class="bar-track"><div class="bar-fill" id="bar-imb1" style="width:50%;background:var(--accent-blue);"></div></div>
-      </div>
-      <div class="gauge-box">
-        <div class="gauge-head"><span>Imbalance Top 10</span><strong id="g-imb10">0.00</strong></div>
-        <div class="bar-track"><div class="bar-fill" id="bar-imb10" style="width:50%;background:var(--accent-green);"></div></div>
-      </div>
-      <div class="gauge-box">
-        <div class="gauge-head"><span>Imbalance Top 50 (Deep)</span><strong id="g-imb50">0.00</strong></div>
-        <div class="bar-track"><div class="bar-fill" id="bar-imb50" style="width:50%;background:var(--accent-purple);"></div></div>
-      </div>
-      <div class="gauge-box">
-        <div class="gauge-head"><span>Taker Buy Ratio (60s)</span><strong id="g-tbr">50.0%</strong></div>
-        <div class="bar-track"><div class="bar-fill" id="bar-tbr" style="width:50%;background:var(--accent-amber);"></div></div>
-      </div>
-    </div>
-    <canvas id="canvas-imbalance" style="height: 195px;"></canvas>
-  </div>
+      <div class="terminal-grid">
+        <!-- LEFT COLUMN: REAL-TIME SYNCHRONIZED CHARTS -->
+        <div>
+          <div class="panel">
+            <div class="panel-header">
+              <div class="panel-title">
+                <span>Wykresy Czasu Rzeczywistego (Cena BTC + Wejścia/Wyjścia + Krzywa Kapitału + Arkusz L2)</span>
+              </div>
+              <div style="display:flex; gap:6px; align-items:center;">
+                <span class="text-muted" style="font-size:11px;">Okno wykresu:</span>
+                <button class="btn btn-sm" id="zoomBtn25" onclick="setChartZoom(0.25, this)">Ostatnie 25%</button>
+                <button class="btn btn-sm" id="zoomBtn50" onclick="setChartZoom(0.50, this)">Ostatnie 50%</button>
+                <button class="btn btn-sm active-zoom" id="zoomBtn100" onclick="setChartZoom(1.0, this)">Cała Sesja (100%)</button>
+              </div>
+            </div>
+            <div class="panel-body">
+              <!-- CHART 1: PRICE & TRADES -->
+              <div class="chart-wrap">
+                <div class="chart-header-row">
+                  <span>1. BTC MidPrice (biały) vs Microprice (cyjan) + Transakcje Strategii (▲ LONG / ▼ SHORT)</span>
+                  <span id="priceChartHoverInfo" class="text-cyan">Najedź kursorem na wykres, aby odczytać dokładny tick</span>
+                </div>
+                <canvas id="priceChartCanvas" height="235"></canvas>
+              </div>
 
-  <div class="panel" style="margin-bottom: 14px;">
-    <div class="panel-header">
-      <div class="panel-title">4. Tabela Porównawcza Wszystkich Strategii HFT (Uwzględnia Realistyczne Maker Fills i Prowizje)</div>
-      <div class="panel-badge">Porównanie na pełnym zbiorze</div>
-    </div>
-    <div class="table-wrap">
-      <table id="table-strategies">
-        <thead>
-          <tr>
-            <th>Strategia</th>
-            <th>Tryb</th>
-            <th>Transakcje</th>
-            <th>Win Rate %</th>
-            <th>Gross PnL (bps)</th>
-            <th>Prowizje (bps)</th>
-            <th>Net PnL (bps)</th>
-            <th>Net USD ($10k)</th>
-            <th>Profit Factor</th>
-            <th>Max DD (bps)</th>
-            <th>Sharpe</th>
-            <th>Śr. Czas (s)</th>
-          </tr>
-        </thead>
-        <tbody></tbody>
-      </table>
-    </div>
-  </div>
+              <!-- CHART 2: EQUITY CURVE & DRAWDOWN -->
+              <div class="chart-wrap">
+                <div class="chart-header-row">
+                  <span>2. Krzywa Kapitału: Skumulowany Zysk Netto (zielony, bps) vs Brutto (złoty, bps) + Obsunięcie Kapitału</span>
+                  <span id="eqChartSummary" class="text-green">Net PnL: +0.00 bps</span>
+                </div>
+                <canvas id="equityChartCanvas" height="165"></canvas>
+              </div>
 
-  <div class="bottom-grid">
-    <div class="panel">
-      <div class="panel-header">
-        <div class="panel-title">5. Dziennik Wykonanych Transakcji (Trade Blotter wybranej strategii)</div>
-        <div class="panel-badge" id="badge-trades-count">0 transakcji</div>
-      </div>
-      <div class="table-wrap">
-        <table id="table-trades">
-          <thead>
-            <tr>
-              <th>#</th>
-              <th>Strona</th>
-              <th>Cena Wejścia</th>
-              <th>Cena Wyjścia</th>
-              <th>Czas (s)</th>
-              <th>Powód Wyjścia</th>
-              <th>Gross (bps)</th>
-              <th>Fee (bps)</th>
-              <th>Net (bps)</th>
-              <th>Net ($)</th>
-            </tr>
-          </thead>
-          <tbody></tbody>
-        </table>
-      </div>
-    </div>
+              <!-- CHART 3: L2 IMBALANCE & DEEP BOOK -->
+              <div class="chart-wrap" style="margin-bottom:0;">
+                <div class="chart-header-row">
+                  <span>3. Presja Arkusza L2: Imbalance Top 10 (zielony/czerwony) + Deep Book Top 50 EMA (złoty) + Próg Wejścia (±0.60)</span>
+                  <span id="imbChartSummary" class="text-gold">Imb10: 0.00 | Deep50 EMA: 0.00</span>
+                </div>
+                <canvas id="imbChartCanvas" height="150"></canvas>
+              </div>
+            </div>
+          </div>
+        </div>
 
-    <div class="panel">
-      <div class="panel-header">
-        <div class="panel-title">6. Macierz Wzorców Alpha (Średni Edge w bps i Win Rate % w horyzoncie 5s–300s)</div>
-        <div class="panel-badge">Microstructure Scorecard</div>
+        <!-- RIGHT COLUMN: LIVE L2 DEPTH LADDER & TELEMETRY -->
+        <div>
+          <div class="panel">
+            <div class="panel-header">
+              <div class="panel-title">Drabinka Nierównowagi Arkusza L2 (Live)</div>
+              <span class="badge badge-cyan" id="liveSpreadBadge">Spread: $0.10</span>
+            </div>
+            <div class="panel-body">
+              <div class="depth-row">
+                <div class="depth-label-line">
+                  <span>Top 1 BBO Imbalance</span>
+                  <span id="valImb1">0.000</span>
+                </div>
+                <div class="depth-track"><div class="depth-fill" id="barImb1"></div></div>
+              </div>
+              <div class="depth-row">
+                <div class="depth-label-line">
+                  <span>Top 5 Levels Imbalance</span>
+                  <span id="valImb5">0.000</span>
+                </div>
+                <div class="depth-track"><div class="depth-fill" id="barImb5"></div></div>
+              </div>
+              <div class="depth-row">
+                <div class="depth-label-line">
+                  <span>Top 10 Levels Imbalance (Główny Trigger)</span>
+                  <span id="valImb10">0.000</span>
+                </div>
+                <div class="depth-track"><div class="depth-fill" id="barImb10"></div></div>
+              </div>
+              <div class="depth-row">
+                <div class="depth-label-line">
+                  <span>Top 50 Deep Book Imbalance</span>
+                  <span id="valImb50">0.000</span>
+                </div>
+                <div class="depth-track"><div class="depth-fill" id="barImb50"></div></div>
+              </div>
+              <div class="depth-row" style="margin-bottom:0;">
+                <div class="depth-label-line">
+                  <span>Top 50 Deep Book EMA (Filtr Wielorybów)</span>
+                  <span id="valImb50Ema">0.000</span>
+                </div>
+                <div class="depth-track"><div class="depth-fill" id="barImb50Ema"></div></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header">
+              <div class="panel-title">Telemetria Order Flow (TFI / OFI / CVD)</div>
+              <span class="badge badge-gold" id="liveLatencyBadge">WS: 0 ms</span>
+            </div>
+            <div class="panel-body">
+              <table>
+                <tbody>
+                  <tr>
+                    <td class="text-muted">OFI Tick / OFI Z-Score</td>
+                    <td id="telOfi" style="text-align:right;">0.00 / 0.00</td>
+                  </tr>
+                  <tr>
+                    <td class="text-muted">CVD 1s / 5s / 60s (BTC)</td>
+                    <td id="telCvd" style="text-align:right;">0.00 / 0.00 / 0.00</td>
+                  </tr>
+                  <tr>
+                    <td class="text-muted">Taker Buy Ratio (5s / 60s)</td>
+                    <td id="telTbr" style="text-align:right;">50.0% / 50.0%</td>
+                  </tr>
+                  <tr>
+                    <td class="text-muted">Liq Net Delta 60s</td>
+                    <td id="telLiqDelta" style="text-align:right;">0.00</td>
+                  </tr>
+                  <tr>
+                    <td class="text-muted">Trend 300s (5 min) / Vol 60s</td>
+                    <td id="telTrendVol" style="text-align:right;">0.00 bps / 0.00 bps</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header">
+              <div class="panel-title">Ostatnie Transakcje Strategii</div>
+              <button class="btn btn-sm" onclick="switchTab('tab-simulator', document.querySelectorAll('.nav-tab')[2])">Pełny Dziennik →</button>
+            </div>
+            <div class="panel-body" style="padding:0;">
+              <div class="table-scroll" style="max-height:215px;">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>#</th>
+                      <th>Strona</th>
+                      <th>Wejście / Wyjście</th>
+                      <th>Czas</th>
+                      <th>Net bps</th>
+                      <th>Powód</th>
+                    </tr>
+                  </thead>
+                  <tbody id="miniTradesBody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
       </div>
-      <div class="table-wrap">
-        <table id="table-patterns">
-          <thead>
-            <tr>
-              <th>Wzorzec Mikrostruktury</th>
-              <th>Kierunek</th>
-              <th>Sygnały</th>
-              <th>Edge 5s</th>
-              <th>Edge 30s</th>
-              <th>Win 30s</th>
-              <th>Edge 60s</th>
-              <th>Edge 300s</th>
-              <th>Win 300s</th>
-            </tr>
-          </thead>
-          <tbody></tbody>
-        </table>
+    </section>
+
+    <!-- ==================== TAB 2: 30-MIN PATTERN DISCOVERY LAB ==================== -->
+    <section id="tab-patterns" class="tab-pane">
+      <div class="panel">
+        <div class="panel-header">
+          <div class="panel-title">
+            <span>Kreator Własnego Wzorca Mikrostrukturalnego (Szukanie Stałych Zachowań od 1 min do 30 min)</span>
+          </div>
+          <button class="btn btn-gold" onclick="runCustomPatternScan()">Skanuj Wzorce w Bazie (Polars Engine)</button>
+        </div>
+        <div class="panel-body">
+          <div class="controls-grid">
+            <div class="control-group">
+              <div class="control-label">
+                <span>Min. |Imbalance Top 10|</span>
+                <span class="text-gold" id="lblScanImb">0.55</span>
+              </div>
+              <input type="range" id="rngScanImb" min="0.20" max="0.85" step="0.05" value="0.55" oninput="document.getElementById('lblScanImb').textContent=parseFloat(this.value).toFixed(2)" />
+              <span class="text-muted" style="font-size:10px;">Nierównowaga 10 poziomów BBO</span>
+            </div>
+            <div class="control-group">
+              <div class="control-label">
+                <span>Min. |Deep Book Top 50 EMA|</span>
+                <span class="text-gold" id="lblScanImb50">0.10</span>
+              </div>
+              <input type="range" id="rngScanImb50" min="0.00" max="0.30" step="0.02" value="0.10" oninput="document.getElementById('lblScanImb50').textContent=parseFloat(this.value).toFixed(2)" />
+              <span class="text-muted" style="font-size:10px;">Filtr głębokiego arkusza (50 poziomów)</span>
+            </div>
+            <div class="control-group">
+              <div class="control-label">
+                <span>Min. |OFI Z-Score|</span>
+                <span class="text-gold" id="lblScanOfi">0.50</span>
+              </div>
+              <input type="range" id="rngScanOfi" min="0.00" max="2.50" step="0.25" value="0.50" oninput="document.getElementById('lblScanOfi').textContent=parseFloat(this.value).toFixed(2)" />
+              <span class="text-muted" style="font-size:10px;">Uderzenie Order Flow Imbalance</span>
+            </div>
+            <div class="control-group">
+              <div class="control-label">
+                <span>Min. Zgodność Trendu 300s (bps)</span>
+                <span class="text-gold" id="lblScanTrend">0.0 bps</span>
+              </div>
+              <input type="range" id="rngScanTrend" min="-5.0" max="10.0" step="1.0" value="0.0" oninput="document.getElementById('lblScanTrend').textContent=parseFloat(this.value).toFixed(1)+' bps'" />
+              <span class="text-muted" style="font-size:10px;">Wymagany kierunek trendu 5-minutowego</span>
+            </div>
+          </div>
+        </div>
       </div>
-    </div>
-  </div>
+
+      <div class="two-col-grid">
+        <!-- LEFT: MULTI-HORIZON DECAY CURVE (1m -> 30m) -->
+        <div class="panel" style="margin-bottom:0;">
+          <div class="panel-header">
+            <div class="panel-title">
+              <span>Krzywa Ewolucji Przewagi w Czasie (1m → 2m → 3m → 5m → 10m → 15m → 20m → 30m)</span>
+            </div>
+            <span class="badge badge-gold" id="selectedPatternBadge">Wybierz wzorzec z tabeli poniżej</span>
+          </div>
+          <div class="panel-body">
+            <div class="chart-wrap" style="margin-bottom:8px;">
+              <div class="chart-header-row">
+                <span id="horizonChartTitle">Średni Ruch Ceny w Kierunku Sygnału: Brutto (złoty) vs Netto po opłatach Maker (zielony) + P25/P75</span>
+                <span id="horizonSweetSpot" class="text-green">Sweet Spot: 10m</span>
+              </div>
+              <canvas id="horizonDecayCanvas" height="230"></canvas>
+            </div>
+            <div class="table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Horyzont</th>
+                    <th>Czas (s)</th>
+                    <th>Liczba Sygnałów</th>
+                    <th>Śr. Ruch Brutto</th>
+                    <th>Śr. Zysk Netto (Maker)</th>
+                    <th>Win Rate (&gt;0)</th>
+                    <th>Kwartyl P25 / P75</th>
+                  </tr>
+                </thead>
+                <tbody id="horizonCurveTableBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- RIGHT: 2D REGIME HEATMAP (IMBALANCE TOP 10 x DEEP BOOK TOP 50 EMA) -->
+        <div class="panel" style="margin-bottom:0;">
+          <div class="panel-header">
+            <div class="panel-title">
+              <span>Heatmapa 2D Stałych Zachowań (Imbalance Top 10 × Głęboki Arkusz Top 50)</span>
+            </div>
+            <div style="display:flex; gap:5px; align-items:center;">
+              <span class="text-muted" style="font-size:11px;">Horyzont:</span>
+              <select id="heatmapHorizonSelect" onchange="renderRegimeHeatmap()">
+                <option value="1m">1 min (60s)</option>
+                <option value="5m">5 min (300s)</option>
+                <option value="10m" selected>10 min (600s)</option>
+                <option value="15m">15 min (900s)</option>
+                <option value="30m">30 min (1800s)</option>
+              </select>
+            </div>
+          </div>
+          <div class="panel-body">
+            <p class="text-muted" style="font-size:11px; margin-bottom:10px;">
+              Każda komórka pokazuje średnią zmianę ceny BTC (w <code>bps</code>), odsetek ruchów wzrostowych (<code>Bull %</code>) oraz liczbę obserwacji (<code>N</code>) po upływie wybranego czasu (od 1 do 30 minut).
+            </p>
+            <div id="regimeHeatmapContainer" class="heatmap-grid"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ARCHETYPES TABLE -->
+      <div class="panel" style="margin-top:14px;">
+        <div class="panel-header">
+          <div class="panel-title">
+            <span>Katalog Odkrytych Algorytmów Stałych Zachowań Rynkowych (Horyzont 1m – 30m)</span>
+          </div>
+          <span class="text-muted" style="font-size:11px;">Kliknij wiersz, aby zobaczyć krzywą 1m–30m lub załaduj parametry prosto do Symulatora</span>
+        </div>
+        <div class="panel-body" style="padding:0;">
+          <div class="table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>Nazwa Wzorca / Algorytmu</th>
+                  <th>Kategoria</th>
+                  <th>Liczba Sygnałów</th>
+                  <th>Optymalny Horyzont</th>
+                  <th>Szczytowy Ruch Brutto</th>
+                  <th>Szczytowy Zysk Netto</th>
+                  <th>Win Rate w Szczycie</th>
+                  <th>Akcja</th>
+                </tr>
+              </thead>
+              <tbody id="archetypesTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 3: STRATEGY SIMULATOR & OPTIMIZER ==================== -->
+    <section id="tab-simulator" class="tab-pane">
+      <div class="panel">
+        <div class="panel-header">
+          <div class="panel-title">
+            <span>Konfigurator Parametrów Strategii i Egzekucji (Symulacja na Żywo do 30 min)</span>
+          </div>
+          <div style="display:flex; gap:8px;">
+            <button class="btn btn-primary" onclick="runLiveSimulation()">Uruchom Symulację Na Żywo</button>
+            <button class="btn btn-gold" onclick="saveAsActiveBotConfig()">Zapisz jako Aktywną Konfigurację Bota (JSON)</button>
+          </div>
+        </div>
+        <div class="panel-body">
+          <div class="controls-grid">
+            <div class="control-group">
+              <div class="control-label"><span>Wybór Algorytmu</span></div>
+              <select id="simStrategySelect">
+                <option value="Optimized_Best_Config">Optimized_Best_Config (Parametryczny)</option>
+                <option value="Institutional_Ensemble_Alpha">Institutional_Ensemble_Alpha</option>
+                <option value="OrderBook_Imbalance_Scalper">OrderBook_Imbalance_Scalper</option>
+                <option value="MicroPrice_OFI_Divergence">MicroPrice_OFI_Divergence</option>
+                <option value="Momentum_CVD_Breakout">Momentum_CVD_Breakout</option>
+              </select>
+            </div>
+            <div class="control-group">
+              <div class="control-label"><span>Tryb Egzekucji</span></div>
+              <select id="simModeSelect">
+                <option value="MAKER" selected>MAKER (Post-Only Limit + FIFO)</option>
+                <option value="TAKER">TAKER (Market Crossing Spread)</option>
+              </select>
+            </div>
+            <div class="control-group">
+              <div class="control-label">
+                <span>Próg Imbalance Top 10</span>
+                <span class="text-gold" id="lblSimImb">0.60</span>
+              </div>
+              <input type="range" id="simImbInput" min="0.25" max="0.85" step="0.05" value="0.60" oninput="document.getElementById('lblSimImb').textContent=parseFloat(this.value).toFixed(2)" />
+            </div>
+            <div class="control-group">
+              <div class="control-label">
+                <span>Take Profit (bps)</span>
+                <span class="text-green" id="lblSimTp">18.0 bps</span>
+              </div>
+              <input type="range" id="simTpInput" min="4.0" max="50.0" step="1.0" value="18.0" oninput="document.getElementById('lblSimTp').textContent=parseFloat(this.value).toFixed(1)+' bps'" />
+            </div>
+            <div class="control-group">
+              <div class="control-label">
+                <span>Stop Loss (bps)</span>
+                <span class="text-red" id="lblSimSl">25.0 bps</span>
+              </div>
+              <input type="range" id="simSlInput" min="6.0" max="60.0" step="1.0" value="25.0" oninput="document.getElementById('lblSimSl').textContent=parseFloat(this.value).toFixed(1)+' bps'" />
+            </div>
+            <div class="control-group">
+              <div class="control-label">
+                <span>Maks. Czas Trzymania (do 30m)</span>
+                <span class="text-cyan" id="lblSimHold">10 min (600s)</span>
+              </div>
+              <input type="range" id="simHoldInput" min="60000" max="1800000" step="60000" value="600000" oninput="document.getElementById('lblSimHold').textContent=Math.round(this.value/60000)+' min ('+Math.round(this.value/1000)+'s)'" />
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="two-col-grid">
+        <!-- STRATEGY COMPARISON TABLE -->
+        <div class="panel" style="margin-bottom:0;">
+          <div class="panel-header">
+            <div class="panel-title">Porównanie Wyników Wszystkich Algorytmów na Zbiorze Danych</div>
+          </div>
+          <div class="panel-body" style="padding:0;">
+            <div class="table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Algorytm</th>
+                    <th>Transakcje</th>
+                    <th>Win Rate</th>
+                    <th>Brutto (bps)</th>
+                    <th>Opłaty</th>
+                    <th>Netto (bps)</th>
+                    <th>Netto ($)</th>
+                    <th>PF / Sharpe</th>
+                  </tr>
+                </thead>
+                <tbody id="strategySummaryTableBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- HOLD DURATION & EXIT REASON BREAKDOWN -->
+        <div class="panel" style="margin-bottom:0;">
+          <div class="panel-header">
+            <div class="panel-title">Rozkład Czasu Trwania Transakcji (do 30 min) i Powodów Wyjścia</div>
+          </div>
+          <div class="panel-body">
+            <canvas id="holdDistCanvas" height="175"></canvas>
+            <div id="exitReasonPills" style="display:flex; gap:8px; flex-wrap:wrap; margin-top:10px;"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- FULL TRADE LOG -->
+      <div class="panel" style="margin-top:14px;">
+        <div class="panel-header">
+          <div class="panel-title">Pełny Dziennik Transakcji Wybranej Strategii (Trade-by-Trade Audit)</div>
+          <div style="display:flex; gap:6px;">
+            <select id="tradeFilterSelect" onchange="renderFullTradesTable()">
+              <option value="ALL">Wszystkie Transakcje</option>
+              <option value="WIN">Tylko Zyskowne (Net &gt; 0)</option>
+              <option value="LOSS">Tylko Stratne (Net &lt;= 0)</option>
+            </select>
+          </div>
+        </div>
+        <div class="panel-body" style="padding:0;">
+          <div class="table-scroll" style="max-height:360px;">
+            <table>
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>Kierunek</th>
+                  <th>Czas Wejścia (UTC)</th>
+                  <th>Cena Wejścia</th>
+                  <th>Cena Wyjścia</th>
+                  <th>Czas Trzymania</th>
+                  <th>Brutto (bps)</th>
+                  <th>Opłata (bps)</th>
+                  <th>Netto (bps)</th>
+                  <th>Netto (USD)</th>
+                  <th>Powód Wyjścia</th>
+                </tr>
+              </thead>
+              <tbody id="fullTradesTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 4: OKX V5 EXECUTION & RISK GUARD ==================== -->
+    <section id="tab-execution" class="tab-pane">
+      <div class="two-col-grid">
+        <!-- OKX DEMO ACCOUNT BALANCES -->
+        <div class="panel" style="margin-bottom:0;">
+          <div class="panel-header">
+            <div class="panel-title">Portfel Konta OKX V5 Demo Trading (Klaster Europejski eea.okx.com)</div>
+            <button class="btn btn-gold" onclick="triggerLiveOkxDemoTest()">Wykonaj Żywy Test Zlecenia Post-Only (OKX Demo)</button>
+          </div>
+          <div class="panel-body">
+            <div style="display:flex; justify-content:space-between; align-items:baseline; margin-bottom:14px; flex-wrap:wrap; gap:10px;">
+              <div>
+                <div class="text-muted" style="font-size:11px; text-transform:uppercase;">Całkowity Kapitał Konta Demo (Total Equity)</div>
+                <div style="font-family:var(--font-mono); font-size:28px; font-weight:800; color:var(--okx-gold);" id="execTotalEq">$455,956.95</div>
+              </div>
+              <div style="text-align:right; font-family:var(--font-mono); font-size:12px;">
+                <div>Uprawnienia Klucza: <span class="badge badge-long" id="execPermBadge">read_only,trade</span></div>
+                <div class="text-muted" style="margin-top:4px;" id="execEndpointInfo">Endpoint: https://eea.okx.com | Para Spot: BTC-USDC (cash)</div>
+              </div>
+            </div>
+            <div class="asset-grid" id="execAssetGrid"></div>
+            <div id="liveOkxTestResultBox" style="margin-top:12px; display:none; padding:10px; border-radius:6px; background:var(--bg-panel); border:1px solid var(--okx-green); font-family:var(--font-mono); font-size:12px;"></div>
+          </div>
+        </div>
+
+        <!-- INSTITUTIONAL RISK GUARD CONFIG -->
+        <div class="panel" style="margin-bottom:0;">
+          <div class="panel-header">
+            <div class="panel-title">Institutional Risk Guard (6 Bezpieczników Kapitału + Kill-Switch)</div>
+            <button class="btn btn-primary" onclick="saveRiskLimits()">Zapisz Limity Ryzyka</button>
+          </div>
+          <div class="panel-body">
+            <div class="controls-grid">
+              <div class="control-group">
+                <div class="control-label"><span>Max Dzienna Strata (Kill-Switch USD)</span></div>
+                <input type="number" id="riskMaxDailyLoss" value="150.0" step="10" />
+              </div>
+              <div class="control-group">
+                <div class="control-label"><span>Max Seria Strat z Rzędu</span></div>
+                <input type="number" id="riskMaxConsecLosses" value="5" step="1" />
+              </div>
+              <div class="control-group">
+                <div class="control-label"><span>Max Dozwolony Spread (bps)</span></div>
+                <input type="number" id="riskMaxSpreadBps" value="8.0" step="0.5" />
+              </div>
+              <div class="control-group">
+                <div class="control-label"><span>Max Latencja WebSocket (ms)</span></div>
+                <input type="number" id="riskMaxLatencyMs" value="800" step="50" />
+              </div>
+            </div>
+            <div style="margin-top:12px; padding:10px; background:var(--bg-panel); border:1px solid var(--border-subtle); border-radius:6px; font-family:var(--font-mono); font-size:11px; color:var(--text-secondary);">
+              Komenda uruchomienia bota w terminalu: <code class="text-green">./.venv/bin/python execute_bot.py --mode DEMO</code>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- CRYPTOGRAPHIC AUDIT LOG TABLE -->
+      <div class="panel" style="margin-top:14px;">
+        <div class="panel-header">
+          <div class="panel-title">Dziennik Audytu Zleceń Kryptograficznych OKX V5 (okx_execution_audit.jsonl)</div>
+          <select id="auditModeFilter" onchange="renderAuditTable()">
+            <option value="ALL">Wszystkie Zdarzenia (DEMO + DRY_RUN)</option>
+            <option value="DEMO">Tylko Żywe Zdarzenia OKX DEMO</option>
+            <option value="DRY_RUN">Tylko Symulowane (DRY_RUN)</option>
+          </select>
+        </div>
+        <div class="panel-body" style="padding:0;">
+          <div class="table-scroll" style="max-height:380px;">
+            <table>
+              <thead>
+                <tr>
+                  <th>Czas (UTC)</th>
+                  <th>Tryb</th>
+                  <th>Endpoint API</th>
+                  <th>Instrument</th>
+                  <th>Strona / Typ</th>
+                  <th>Cena / Ilość</th>
+                  <th>clOrdId / ordId</th>
+                  <th>Kod HTTP/OKX</th>
+                  <th>Latencja ACK</th>
+                  <th>Status / Wiadomość</th>
+                </tr>
+              </thead>
+              <tbody id="auditTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 5: KNOWLEDGE BASE & DOCS ==================== -->
+    <section id="tab-guide" class="tab-pane">
+      <div class="two-col-grid">
+        <div class="panel">
+          <div class="panel-header">
+            <div class="panel-title">Słownik Wskaźników Mikrostruktury Rynku (Jak Czytać Sygnały)</div>
+          </div>
+          <div class="panel-body">
+            <div class="guide-card">
+              <h4>1. Imbalance Top 10 (Nierównowaga 10 Poziomów Arkusza L2)</h4>
+              <p class="text-secondary">
+                Stosunek wolumenu zleceń kupna (Bid) do sprzedaży (Ask) w pierwszych 10 poziomach ceny od Best Bid/Ask:
+                <code>(BidVol10 - AskVol10) / (BidVol10 + AskVol10)</code>. Zakres od <code>-1.0</code> do <code>+1.0</code>.
+                Wartości powyżej <code>+0.60</code> oznaczają silną ścianę popytową (ponad 4-krotna przewaga zleceń kupna).
+              </p>
+            </div>
+            <div class="guide-card">
+              <h4>2. Deep Book Top 50 EMA (Głęboki Arkusz 50 Poziomów – Filtr Wielorybów)</h4>
+              <p class="text-secondary">
+                Wygładzona wykładniczo nierównowaga aż 50 poziomów w głąb arkusza. Pozwala odróżnić krótkotrwały spoofing na pierwszym poziomie (BBO) od rzeczywistej akumulacji instytucjonalnej (gdy <code>Imbalance Top 50 EMA &gt;= +0.12</code>).
+              </p>
+            </div>
+            <div class="guide-card">
+              <h4>3. Microprice &amp; Microprice Premium (bps)</h4>
+              <p class="text-secondary">
+                Cena ważona odwrotnością wolumenu na Best Bid i Best Ask. Jeśli na Best Bid stoi 50 BTC, a na Best Ask tylko 2 BTC, Microprice przesuwa się niemal do poziomu Ask, sygnalizując nadchodzący skok ceny w górę zanim zmieni się MidPrice.
+              </p>
+            </div>
+            <div class="guide-card" style="margin-bottom:0;">
+              <h4>4. OFI Z-Score (Order Flow Imbalance) &amp; CVD 60s</h4>
+              <p class="text-secondary">
+                <strong>OFI</strong> mierzy tempo dodawania i wycofywania płynności na najlepszych poziomach cenowych, a <strong>CVD 60s</strong> (Cumulative Volume Delta) bilansuje agresywne zlecenia rynkowe (Taker Buy minus Taker Sell) w oknie ostatniej minuty.
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-header">
+            <div class="panel-title">Mechanika Egzekucji Maker Post-Only, Kolejki FIFO i Algorytmów 1–30 Min</div>
+          </div>
+          <div class="panel-body">
+            <div class="guide-card">
+              <h4>Dlaczego celujemy w ruchy 5–30 minutowe jako Maker (`Post-Only`)?</h4>
+              <p class="text-secondary">
+                Zlecenie Taker (rynkowe) płaci <code>5.0 bps</code> za wejście i <code>5.0 bps</code> za wyjście (łącznie <code>10.0 bps</code> kosztu). Zlecenie pasywne Maker (<code>post_only</code>) płaci jedynie <code>2.0 bps</code> na stronę (<code>4.0 bps</code> w dwie strony). Trzymając pozycję przez 5–20 minut (do osiągnięcia <code>+18 bps</code> Take Profit lub zadziałania <code>Trailing Maker TP</code>), nasz średni zysk wielokrotnie przewyższa opłaty giełdowe.
+              </p>
+            </div>
+            <div class="guide-card">
+              <h4>Jak działa Symulacja Kolejki FIFO (`queue_fraction = 0.25`) + BBO Pegging?</h4>
+              <p class="text-secondary">
+                Samo dotknięcie naszej ceny limit nie gwarantuje wypełnienia zlecenia na prawdziwej giełdzie. Silnik wymaga, aby rzeczywisty wolumen transakcji sprzedających (dla zlecenia Buy) przebił 25% płynności stojącej przed nami w arkuszu. Jeśli cena ucieka o 1–2.5 bps, a presja arkusza nadal przekracza <code>0.55</code>, moduł <strong>BBO Order Pegging</strong> przesuwa nasze zlecenie za pomocą <code>POST /api/v5/trade/amend-order</code>.
+              </p>
+            </div>
+            <div class="guide-card" style="margin-bottom:0;">
+              <h4>Jak korzystać z Zakładki 2 (Skaner Wzorców do 30 min)?</h4>
+              <p class="text-secondary">
+                1. Przejdź do zakładki <strong>2. Skaner Wzorców (1m–30m)</strong>.<br/>
+                2. Kliknij dowolny z 7 wzorców w tabeli, aby zobaczyć na wykresie, w której minucie (1m, 3m, 5m, 10m, 15m, 20m czy 30m) przewaga osiąga maksimum (<strong>Sweet Spot</strong>).<br/>
+                3. Kliknij <strong>„Załaduj do Symulatora”</strong>, zweryfikuj krzywą kapitału i kliknij <strong>„Zapisz jako Aktywną Konfigurację Bota”</strong>.
+              </p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <div id="toastBanner" class="toast-banner"></div>
 
   <script>
-    let refreshTimer = null;
+    let STATE = window.__INITIAL_SNAPSHOT__ || null;
+    let CHART_ZOOM = 1.0;
+    let SELECTED_ARCHETYPE_IDX = 0;
+    let POLL_TIMER = null;
 
-    function fmtSigned(val, decimals = 2, suffix = "") {
-      const n = Number(val || 0);
-      const sign = n > 0 ? "+" : "";
-      return sign + n.toFixed(decimals) + suffix;
+    function showToast(msg, isError = false) {
+      const el = document.getElementById('toastBanner');
+      el.style.borderColor = isError ? 'var(--okx-red)' : 'var(--okx-green)';
+      el.textContent = msg;
+      el.style.display = 'block';
+      setTimeout(() => { el.style.display = 'none'; }, 4200);
     }
 
-    function colorClass(val) {
-      const n = Number(val || 0);
-      if (n > 0) return "pos";
-      if (n < 0) return "neg";
-      return "";
+    function switchTab(tabId, btnEl) {
+      document.querySelectorAll('.tab-pane').forEach(p => p.classList.remove('active'));
+      document.querySelectorAll('.nav-tab').forEach(b => b.classList.remove('active'));
+      const target = document.getElementById(tabId);
+      if (target) target.classList.add('active');
+      if (btnEl) btnEl.classList.add('active');
+      renderAll();
+    }
+
+    function setChartZoom(frac, btnEl) {
+      CHART_ZOOM = frac;
+      document.querySelectorAll('#zoomBtn25, #zoomBtn50, #zoomBtn100').forEach(b => b.classList.remove('active-zoom'));
+      if (btnEl) btnEl.classList.add('active-zoom');
+      renderTerminalCharts();
+    }
+
+    function buildQueryString(forceRefresh = false) {
+      const params = new URLSearchParams();
+      if (forceRefresh) params.set('refresh', '1');
+      params.set('strategy', document.getElementById('simStrategySelect')?.value || 'Optimized_Best_Config');
+      params.set('mode', document.getElementById('simModeSelect')?.value || 'MAKER');
+      params.set('imb_threshold', document.getElementById('simImbInput')?.value || '0.60');
+      params.set('tp_bps', document.getElementById('simTpInput')?.value || '18.0');
+      params.set('sl_bps', document.getElementById('simSlInput')?.value || '25.0');
+      params.set('max_hold_ms', document.getElementById('simHoldInput')?.value || '600000');
+      params.set('scan_imb', document.getElementById('rngScanImb')?.value || '0.55');
+      params.set('scan_imb50', document.getElementById('rngScanImb50')?.value || '0.10');
+      params.set('scan_ofi', document.getElementById('rngScanOfi')?.value || '0.50');
+      params.set('scan_trend', document.getElementById('rngScanTrend')?.value || '0.0');
+      return params.toString();
+    }
+
+    async function fetchDashboard(forceRefresh = false) {
+      try {
+        const qs = buildQueryString(forceRefresh);
+        const resp = await fetch('/api/snapshot?' + qs);
+        if (!resp.ok) throw new Error('HTTP ' + resp.status);
+        STATE = await resp.json();
+        renderAll();
+      } catch (err) {
+        if (window.__INITIAL_SNAPSHOT__ && !STATE) {
+          STATE = window.__INITIAL_SNAPSHOT__;
+          renderAll();
+        }
+      }
+    }
+
+    async function runCustomPatternScan() {
+      showToast('Skanowanie wzorców 1m–30m na zbiorze Polars...');
+      await fetchDashboard(false);
+      SELECTED_ARCHETYPE_IDX = 6;
+      renderPatternDiscoveryTab();
+      showToast('Zaktualizowano wyniki Twojego Własnego Filtra Badawczego (1m–30m)!');
+    }
+
+    async function runLiveSimulation() {
+      showToast('Przeliczanie symulacji strategii i kolejki FIFO...');
+      await fetchDashboard(false);
+      showToast('Symulacja zakończona pomyślnie!');
+    }
+
+    async function saveAsActiveBotConfig() {
+      const qs = new URLSearchParams({
+        family: 'Extreme_Book_Pressure',
+        imb_threshold: document.getElementById('simImbInput').value,
+        flow_threshold: '1.0',
+        tp_bps: document.getElementById('simTpInput').value,
+        sl_bps: document.getElementById('simSlInput').value,
+        max_hold_ms: document.getElementById('simHoldInput').value,
+        maker_fee_bps: '2.0'
+      });
+      try {
+        const resp = await fetch('/api/save-config?' + qs.toString());
+        const data = await resp.json();
+        if (data.status === 'ok') {
+          showToast('Zapisano nową konfigurację w best_strategy_config.json!');
+          await fetchDashboard(false);
+        }
+      } catch (e) {
+        showToast('Tryb statyczny: uruchom ./dashboard.py aby zapisywać pliki', true);
+      }
+    }
+
+    async function saveRiskLimits() {
+      const qs = new URLSearchParams({
+        max_daily_loss_usd: document.getElementById('riskMaxDailyLoss').value,
+        max_consecutive_losses: document.getElementById('riskMaxConsecLosses').value,
+        max_spread_bps: document.getElementById('riskMaxSpreadBps').value,
+        max_ws_latency_ms: document.getElementById('riskMaxLatencyMs').value
+      });
+      try {
+        const resp = await fetch('/api/update-risk?' + qs.toString());
+        const data = await resp.json();
+        if (data.status === 'ok') {
+          showToast('Zaktualizowano bezpieczniki InstitutionalRiskGuard!');
+        }
+      } catch (e) {
+        showToast('Uruchom serwer ./dashboard.py aby zapisać limity', true);
+      }
+    }
+
+    async function triggerLiveOkxDemoTest() {
+      const box = document.getElementById('liveOkxTestResultBox');
+      box.style.display = 'block';
+      box.style.borderColor = 'var(--okx-gold)';
+      box.textContent = 'Łączenie z https://eea.okx.com (wystawianie, modyfikacja i anulowanie zlecenia Post-Only na żywo)...';
+      try {
+        const resp = await fetch('/api/test-okx-demo');
+        const data = await resp.json();
+        if (data.status === 'ok') {
+          box.style.borderColor = 'var(--okx-green)';
+          box.innerHTML =
+            `<span class="text-green">[OKX DEMO SUKCES]</span> Para: <b>${data.instrument}</b> | BestBid: <b>$${data.best_bid}</b> | ` +
+            `Wystawiono Post-Only @ <b>$${data.test_px}</b> (ordId: <b>${data.ordId}</b>) | ` +
+            `Amend Code: <b>${data.amend_code}</b> | Cancel Code: <b>${data.cancel_code}</b>`;
+          if (data.execution_state) {
+            STATE.execution = data.execution_state;
+            renderExecutionTab();
+          }
+          showToast('Pomyślnie przetestowano pełny cykl zlecenia na OKX Demo!');
+        } else {
+          box.style.borderColor = 'var(--okx-red)';
+          box.textContent = 'Błąd testu OKX Demo: ' + (data.message || JSON.stringify(data));
+        }
+      } catch (e) {
+        box.style.borderColor = 'var(--okx-red)';
+        box.textContent = 'Serwer lokalny nie odpowiada lub brak dostępu do sieci (uruchom ./.venv/bin/python dashboard.py).';
+      }
+    }
+
+    function loadArchetypeToSimulator(idx) {
+      const archs = STATE?.pattern_discovery_30m?.archetypes || [];
+      const a = archs[idx];
+      if (!a || !a.recommended_params) return;
+      const p = a.recommended_params;
+      document.getElementById('simStrategySelect').value = 'Optimized_Best_Config';
+      document.getElementById('simImbInput').value = p.imb_threshold;
+      document.getElementById('lblSimImb').textContent = Number(p.imb_threshold).toFixed(2);
+      document.getElementById('simTpInput').value = p.tp_bps;
+      document.getElementById('lblSimTp').textContent = Number(p.tp_bps).toFixed(1) + ' bps';
+      document.getElementById('simSlInput').value = p.sl_bps;
+      document.getElementById('lblSimSl').textContent = Number(p.sl_bps).toFixed(1) + ' bps';
+      document.getElementById('simHoldInput').value = p.max_hold_ms;
+      document.getElementById('lblSimHold').textContent = Math.round(p.max_hold_ms / 60000) + ' min (' + Math.round(p.max_hold_ms / 1000) + 's)';
+      switchTab('tab-simulator', document.querySelectorAll('.nav-tab')[2]);
+      runLiveSimulation();
+    }
+
+    function renderAll() {
+      if (!STATE || STATE.status !== 'ok') return;
+      renderTopBarAndKpis();
+      renderTerminalCharts();
+      renderRightSidebar();
+      renderPatternDiscoveryTab();
+      renderSimulatorTab();
+      renderExecutionTab();
+    }
+
+    function renderTopBarAndKpis() {
+      const lat = STATE.latest || {};
+      const exec = STATE.execution || {};
+      const demo = exec.demo_account || {};
+
+      document.getElementById('hdrMidPx').innerHTML =
+        `$${Number(lat.midPrice || 0).toLocaleString('en-US', {minimumFractionDigits:2})} <span class="text-cyan" style="font-size:11px;">($${Number(lat.microPrice || 0).toFixed(2)})</span>`;
+      document.getElementById('hdrBidAsk').innerHTML =
+        `<span class="text-green">$${Number(lat.bestBid || 0).toFixed(1)}</span> / <span class="text-red">$${Number(lat.bestAsk || 0).toFixed(1)}</span>`;
+
+      const imb10 = Number(lat.imbalanceTop10 || 0);
+      const imb50e = Number(lat.imbalanceTop50Ema || 0);
+      const imbColor = imb10 > 0.2 ? 'text-green' : (imb10 < -0.2 ? 'text-red' : '');
+      document.getElementById('hdrImb').innerHTML =
+        `<span class="${imbColor}">${imb10 >= 0 ? '+' : ''}${imb10.toFixed(2)}</span> / <span class="text-gold">${imb50e >= 0 ? '+' : ''}${imb50e.toFixed(2)}</span>`;
+
+      const tr300 = Number(lat.trend300sBps || 0);
+      document.getElementById('hdrTrend').innerHTML =
+        `<span class="${tr300 >= 0 ? 'text-green' : 'text-red'}">${tr300 >= 0 ? '+' : ''}${tr300.toFixed(2)} bps</span>`;
+
+      const demoEq = demo.total_equity_usd || 455956.95;
+      document.getElementById('hdrDemoEq').textContent =
+        '$' + Number(demoEq).toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
+      document.getElementById('hdrTicks').textContent =
+        Number(STATE.total_ticks || 0).toLocaleString('en-US');
+
+      const activeStrat = STATE.active_params?.strategy || 'Optimized_Best_Config';
+      const summaries = STATE.strategy_summaries || [];
+      const curSum = summaries.find(s => s.strategy === activeStrat) || summaries[0] || {};
+
+      const netBps = Number(curSum.total_net_bps || 0);
+      const netUsd = Number(curSum.total_net_usd || 0);
+      const kpiNetEl = document.getElementById('kpiNetBps');
+      kpiNetEl.textContent = `${netBps >= 0 ? '+' : ''}${netBps.toFixed(2)} bps`;
+      kpiNetEl.className = 'kpi-value ' + (netBps >= 0 ? 'text-green' : 'text-red');
+      document.getElementById('kpiNetUsd').textContent =
+        `${netUsd >= 0 ? '+' : ''}$${netUsd.toFixed(2)} USD (Gross: ${Number(curSum.total_gross_bps || 0).toFixed(2)} bps)`;
+
+      document.getElementById('kpiWinRate').textContent = `${Number(curSum.win_rate_pct || 0).toFixed(1)}%`;
+      document.getElementById('kpiTradeCount').textContent = `${curSum.trades || 0} zamkniętych transakcji (${curSum.mode || 'MAKER'})`;
+      document.getElementById('kpiPF').textContent = Number(curSum.profit_factor || 0).toFixed(2);
+      document.getElementById('kpiSharpe').textContent =
+        `Sharpe: ${Number(curSum.sharpe_ratio || 0).toFixed(2)} | Śr: ${Number(curSum.avg_net_bps || 0).toFixed(2)} bps`;
+      document.getElementById('kpiMaxDD').textContent = `-${Number(curSum.max_drawdown_bps || 0).toFixed(2)} bps`;
+      document.getElementById('kpiAvgHold').textContent =
+        `Śr. czas trwania: ${(Number(curSum.avg_hold_ms || 0) / 1000).toFixed(1)}s`;
+
+      const alphaEl = document.getElementById('kpiAlphaState');
+      if (imb10 >= 0.55 && imb50e >= 0.10) {
+        alphaEl.textContent = 'SILNY LONG (AKUMULACJA)';
+        alphaEl.className = 'kpi-value text-green';
+      } else if (imb10 <= -0.55 && imb50e <= -0.10) {
+        alphaEl.textContent = 'SILNY SHORT (DYSTRYBUCJA)';
+        alphaEl.className = 'kpi-value text-red';
+      } else {
+        alphaEl.textContent = 'NEUTRALNY / OCZEKIWANIE';
+        alphaEl.className = 'kpi-value text-cyan';
+      }
+      document.getElementById('kpiMicroPrem').textContent =
+        `Microprice Prem: ${Number(lat.microPricePremiumBps || 0).toFixed(3)} bps`;
+
+      document.getElementById('kpiDemoBalance').textContent =
+        '$' + Number(demoEq).toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
+      document.getElementById('kpiDemoLatency').textContent =
+        `ACK Latency: ${Number(demo.last_latency_ms || 145).toFixed(1)} ms | Uprawnienia: ${demo.perm || 'read_only,trade'}`;
+    }
+
+    function renderRightSidebar() {
+      const lat = STATE.latest || {};
+      document.getElementById('liveSpreadBadge').textContent = `Spread: $${Number(lat.spread || 0).toFixed(2)}`;
+      document.getElementById('liveLatencyBadge').textContent = `WS: ${lat.latencyMs || 0} ms`;
+
+      const levels = [
+        ['Imb1', lat.imbalanceTop1 || 0],
+        ['Imb5', lat.imbalanceTop5 || 0],
+        ['Imb10', lat.imbalanceTop10 || 0],
+        ['Imb50', lat.imbalanceTop50 || 0],
+        ['Imb50Ema', lat.imbalanceTop50Ema || 0],
+      ];
+      levels.forEach(([id, val]) => {
+        const num = Number(val);
+        const valEl = document.getElementById('val' + id);
+        const barEl = document.getElementById('bar' + id);
+        if (valEl) {
+          valEl.textContent = (num >= 0 ? '+' : '') + num.toFixed(3);
+          valEl.className = num > 0.15 ? 'text-green' : (num < -0.15 ? 'text-red' : '');
+        }
+        if (barEl) {
+          const pct = Math.min(100, Math.max(0, (num + 1) * 50));
+          barEl.style.width = pct + '%';
+          barEl.style.background = num >= 0 ? 'var(--okx-green)' : 'var(--okx-red)';
+        }
+      });
+
+      document.getElementById('telOfi').textContent =
+        `${Number(lat.ofiTick || 0).toFixed(2)} / ${Number(lat.ofiZScore || 0).toFixed(2)}σ`;
+      document.getElementById('telCvd').textContent =
+        `${Number(lat.cvdWindow1s || 0).toFixed(2)} / ${Number(lat.cvdWindow5s || 0).toFixed(2)} / ${Number(lat.cvdWindow60s || 0).toFixed(2)}`;
+      document.getElementById('telTbr').textContent =
+        `${(Number(lat.takerBuyRatio5s || 0) * 100).toFixed(1)}% / ${(Number(lat.takerBuyRatio60s || 0) * 100).toFixed(1)}%`;
+      document.getElementById('telLiqDelta').textContent = Number(lat.liqNetDelta60s || 0).toFixed(2);
+      document.getElementById('telTrendVol').textContent =
+        `${Number(lat.trend300sBps || 0).toFixed(2)} bps / ${Number(lat.vol60sBps || 0).toFixed(2)} bps`;
+
+      const trades = STATE.trades || [];
+      const tbody = document.getElementById('miniTradesBody');
+      tbody.innerHTML = trades.slice().reverse().slice(0, 8).map((t, i) => {
+        const isLong = t.side === 1;
+        const net = Number(t.net_bps || 0);
+        return `<tr>
+          <td>${trades.length - i}</td>
+          <td><span class="badge ${isLong ? 'badge-long' : 'badge-short'}">${isLong ? 'LONG' : 'SHORT'}</span></td>
+          <td>$${Number(t.entry_px).toFixed(1)} → $${Number(t.exit_px).toFixed(1)}</td>
+          <td>${(t.hold_ms / 1000).toFixed(0)}s</td>
+          <td class="${net >= 0 ? 'text-green' : 'text-red'}">${net >= 0 ? '+' : ''}${net.toFixed(2)}</td>
+          <td>${t.exit_reason}</td>
+        </tr>`;
+      }).join('');
     }
 
     function setupCanvas(canvas) {
       const dpr = window.devicePixelRatio || 1;
       const rect = canvas.getBoundingClientRect();
-      canvas.width = rect.width * dpr;
-      canvas.height = rect.height * dpr;
-      const ctx = canvas.getContext("2d");
+      const w = rect.width || 800;
+      const h = Number(canvas.getAttribute('height')) || 200;
+      canvas.width = w * dpr;
+      canvas.height = h * dpr;
+      const ctx = canvas.getContext('2d');
       ctx.scale(dpr, dpr);
-      return { ctx, w: rect.width, h: rect.height };
+      return { ctx, w, h };
     }
 
-    function drawPriceChart(series, trades) {
-      const canvas = document.getElementById("canvas-price");
+    function renderTerminalCharts() {
+      const series = STATE.chart_series || {};
+      const allTs = series.ts || [];
+      if (allTs.length < 2) return;
+
+      const startIdx = Math.max(0, Math.floor(allTs.length * (1 - CHART_ZOOM)));
+      const ts = allTs.slice(startIdx);
+      const mid = (series.midPrice || []).slice(startIdx);
+      const micro = (series.microPrice || []).slice(startIdx);
+      const imb10 = (series.imbalanceTop10 || []).slice(startIdx);
+      const imb50e = (series.imbalanceTop50Ema || []).slice(startIdx);
+
+      drawPriceAndTradesChart(ts, mid, micro, STATE.trades || []);
+      drawEquityCurveChart(STATE.equity_curve || []);
+      drawImbalanceChart(ts, imb10, imb50e);
+    }
+
+    function drawPriceAndTradesChart(ts, mid, micro, trades) {
+      const canvas = document.getElementById('priceChartCanvas');
+      if (!canvas) return;
       const { ctx, w, h } = setupCanvas(canvas);
       ctx.clearRect(0, 0, w, h);
 
-      const prices = series.midPrice || [];
-      const tsList = series.ts || [];
-      if (prices.length < 2) return;
-
-      const padL = 58, padR = 18, padT = 18, padB = 26;
+      const padL = 58, padR = 16, padT = 14, padB = 22;
       const plotW = w - padL - padR;
       const plotH = h - padT - padB;
 
-      const minP = Math.min(...prices);
-      const maxP = Math.max(...prices);
-      const spanP = Math.max(1.0, maxP - minP);
-      const minTs = tsList[0];
-      const maxTs = tsList[tsList.length - 1];
-      const spanTs = Math.max(1, maxTs - minTs);
+      const minP = Math.min(...mid, ...micro) - 4;
+      const maxP = Math.max(...mid, ...micro) + 4;
+      const minTs = ts[0];
+      const maxTs = ts[ts.length - 1] || (minTs + 1);
 
-      ctx.strokeStyle = "#1e293b";
+      const xOfIdx = i => padL + (i / Math.max(1, ts.length - 1)) * plotW;
+      const xOfTs = t => padL + Math.max(0, Math.min(1, (t - minTs) / Math.max(1, maxTs - minTs))) * plotW;
+      const yOfPx = p => padT + (1 - (p - minP) / Math.max(0.01, maxP - minP)) * plotH;
+
+      ctx.strokeStyle = '#191d28';
       ctx.lineWidth = 1;
-      ctx.fillStyle = "#9ca3af";
-      ctx.font = "10px monospace";
-      for (let i = 0; i <= 4; i++) {
-        const y = padT + (plotH * i) / 4;
-        const pVal = maxP - (spanP * i) / 4;
+      for (let g = 0; g <= 4; g++) {
+        const y = padT + (g / 4) * plotH;
         ctx.beginPath();
         ctx.moveTo(padL, y);
         ctx.lineTo(w - padR, y);
         ctx.stroke();
-        ctx.fillText(pVal.toFixed(1), 6, y + 3);
+        const pVal = maxP - (g / 4) * (maxP - minP);
+        ctx.fillStyle = '#636d82';
+        ctx.font = '10px JetBrains Mono';
+        ctx.fillText('$' + pVal.toFixed(0), 4, y + 3);
       }
 
-      ctx.strokeStyle = "#38bdf8";
-      ctx.lineWidth = 1.6;
+      ctx.strokeStyle = 'rgba(0, 180, 216, 0.55)';
+      ctx.lineWidth = 1.2;
       ctx.beginPath();
-      for (let i = 0; i < prices.length; i++) {
-        const x = padL + ((tsList[i] - minTs) / spanTs) * plotW;
-        const y = padT + ((maxP - prices[i]) / spanP) * plotH;
-        if (i === 0) ctx.moveTo(x, y);
-        else ctx.lineTo(x, y);
-      }
+      micro.forEach((p, i) => {
+        const x = xOfIdx(i), y = yOfPx(p);
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      });
       ctx.stroke();
 
-      (trades || []).forEach((t) => {
-        const ex = padL + ((t.entry_ts - minTs) / spanTs) * plotW;
-        const ey = padT + ((maxP - t.entry_px) / spanP) * plotH;
-        const xx = padL + ((t.exit_ts - minTs) / spanTs) * plotW;
-        const xy = padT + ((maxP - t.exit_px) / spanP) * plotH;
+      ctx.strokeStyle = '#f2f5f9';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      mid.forEach((p, i) => {
+        const x = xOfIdx(i), y = yOfPx(p);
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      });
+      ctx.stroke();
 
-        ctx.strokeStyle = t.net_bps >= 0 ? "rgba(16,185,129,0.75)" : "rgba(244,63,94,0.75)";
+      trades.forEach(t => {
+        if (t.exit_ts < minTs) return;
+        const x1 = xOfTs(t.entry_ts);
+        const y1 = yOfPx(t.entry_px);
+        const x2 = xOfTs(t.exit_ts);
+        const y2 = yOfPx(t.exit_px);
+        const isWin = t.net_bps > 0;
+
+        ctx.strokeStyle = isWin ? '#00c076' : '#ff4d4f';
+        ctx.setLineDash([4, 3]);
         ctx.lineWidth = 1.5;
-        ctx.setLineDash([3, 3]);
         ctx.beginPath();
-        ctx.moveTo(ex, ey);
-        ctx.lineTo(xx, xy);
+        ctx.moveTo(x1, y1);
+        ctx.lineTo(x2, y2);
         ctx.stroke();
         ctx.setLineDash([]);
 
-        ctx.fillStyle = t.side === "LONG" ? "#10b981" : "#f43f5e";
+        ctx.fillStyle = t.side === 1 ? '#00c076' : '#ff4d4f';
         ctx.beginPath();
-        ctx.arc(ex, ey, 4.5, 0, Math.PI * 2);
+        if (t.side === 1) {
+          ctx.moveTo(x1, y1 - 6);
+          ctx.lineTo(x1 - 5, y1 + 5);
+          ctx.lineTo(x1 + 5, y1 + 5);
+        } else {
+          ctx.moveTo(x1, y1 + 6);
+          ctx.lineTo(x1 - 5, y1 - 5);
+          ctx.lineTo(x1 + 5, y1 - 5);
+        }
+        ctx.closePath();
         ctx.fill();
 
-        ctx.strokeStyle = "#ffffff";
-        ctx.lineWidth = 1.2;
+        ctx.fillStyle = isWin ? '#00c076' : '#ff4d4f';
         ctx.beginPath();
-        ctx.arc(xx, xy, 4.0, 0, Math.PI * 2);
-        ctx.stroke();
+        ctx.arc(x2, y2, 3.5, 0, Math.PI * 2);
+        ctx.fill();
       });
+
+      canvas.onmousemove = (ev) => {
+        const r = canvas.getBoundingClientRect();
+        const mx = ev.clientX - r.left;
+        const ratio = Math.max(0, Math.min(1, (mx - padL) / plotW));
+        const idx = Math.round(ratio * (ts.length - 1));
+        if (ts[idx]) {
+          const dt = new Date(ts[idx]).toISOString().slice(11, 19);
+          document.getElementById('priceChartHoverInfo').textContent =
+            `UTC ${dt} | Mid: $${mid[idx]?.toFixed(2)} | Micro: $${micro[idx]?.toFixed(2)}`;
+        }
+      };
     }
 
-    function drawEquityChart(eqCurve) {
-      const canvas = document.getElementById("canvas-equity");
+    function drawEquityCurveChart(eqCurve) {
+      const canvas = document.getElementById('equityChartCanvas');
+      if (!canvas) return;
       const { ctx, w, h } = setupCanvas(canvas);
       ctx.clearRect(0, 0, w, h);
 
-      const padL = 52, padR = 18, padT = 18, padB = 26;
+      const padL = 58, padR = 16, padT = 12, padB = 20;
       const plotW = w - padL - padR;
       const plotH = h - padT - padB;
 
-      const pts = [{ trade_num: 0, cum_gross_bps: 0, cum_net_bps: 0 }, ...(eqCurve || [])];
-      const allVals = pts.flatMap((p) => [p.cum_gross_bps, p.cum_net_bps, 0]);
-      const minV = Math.min(...allVals) - 4;
-      const maxV = Math.max(...allVals) + 4;
-      const spanV = Math.max(1, maxV - minV);
+      const pts = [{ trade_num: 0, cum_net_bps: 0, cum_gross_bps: 0, drawdown_bps: 0 }, ...eqCurve];
+      const vals = pts.flatMap(p => [p.cum_net_bps, p.cum_gross_bps, -p.drawdown_bps]);
+      const minV = Math.min(-5, ...vals) - 2;
+      const maxV = Math.max(10, ...vals) + 4;
 
-      ctx.strokeStyle = "#1e293b";
-      ctx.fillStyle = "#9ca3af";
-      ctx.font = "10px monospace";
-      for (let i = 0; i <= 4; i++) {
-        const y = padT + (plotH * i) / 4;
-        const v = maxV - (spanV * i) / 4;
-        ctx.beginPath();
-        ctx.moveTo(padL, y);
-        ctx.lineTo(w - padR, y);
-        ctx.stroke();
-        ctx.fillText(fmtSigned(v, 1), 6, y + 3);
-      }
+      const xOf = i => padL + (i / Math.max(1, pts.length - 1)) * plotW;
+      const yOf = v => padT + (1 - (v - minV) / Math.max(0.1, maxV - minV)) * plotH;
 
-      const zeroY = padT + ((maxV - 0) / spanV) * plotH;
-      ctx.strokeStyle = "#475569";
-      ctx.setLineDash([4, 4]);
+      const zeroY = yOf(0);
+      ctx.strokeStyle = '#283044';
+      ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(padL, zeroY);
       ctx.lineTo(w - padR, zeroY);
       ctx.stroke();
-      ctx.setLineDash([]);
 
-      function plotLine(key, color, width) {
-        ctx.strokeStyle = color;
-        ctx.lineWidth = width;
+      ctx.strokeStyle = 'rgba(245, 184, 0, 0.75)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      pts.forEach((p, i) => {
+        const x = xOf(i), y = yOf(p.cum_gross_bps);
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      });
+      ctx.stroke();
+
+      ctx.strokeStyle = '#00c076';
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      pts.forEach((p, i) => {
+        const x = xOf(i), y = yOf(p.cum_net_bps);
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      });
+      ctx.stroke();
+
+      pts.forEach((p, i) => {
+        const x = xOf(i), y = yOf(p.cum_net_bps);
+        ctx.fillStyle = p.cum_net_bps >= 0 ? '#00c076' : '#ff4d4f';
         ctx.beginPath();
-        pts.forEach((p, idx) => {
-          const x = padL + (idx / Math.max(1, pts.length - 1)) * plotW;
-          const y = padT + ((maxV - p[key]) / spanV) * plotH;
-          if (idx === 0) ctx.moveTo(x, y);
-          else ctx.lineTo(x, y);
-        });
-        ctx.stroke();
-      }
-
-      plotLine("cum_gross_bps", "#38bdf8", 1.8);
-      plotLine("cum_net_bps", "#10b981", 2.6);
-
-      pts.forEach((p, idx) => {
-        const x = padL + (idx / Math.max(1, pts.length - 1)) * plotW;
-        const y = padT + ((maxV - p.cum_net_bps) / spanV) * plotH;
-        ctx.fillStyle = p.cum_net_bps >= 0 ? "#10b981" : "#f43f5e";
-        ctx.beginPath();
-        ctx.arc(x, y, 3.5, 0, Math.PI * 2);
+        ctx.arc(x, y, 3, 0, Math.PI * 2);
         ctx.fill();
       });
 
-      ctx.fillStyle = "#38bdf8";
-      ctx.fillText("── Gross PnL (bps)", padL + 8, padT + 12);
-      ctx.fillStyle = "#10b981";
-      ctx.fillText("── Net PnL po prowizjach (bps)", padL + 130, padT + 12);
+      const lastPt = pts[pts.length - 1];
+      document.getElementById('eqChartSummary').textContent =
+        `Net: ${lastPt.cum_net_bps >= 0 ? '+' : ''}${lastPt.cum_net_bps.toFixed(2)} bps | Gross: +${lastPt.cum_gross_bps.toFixed(2)} bps`;
     }
 
-    function drawImbalanceChart(series) {
-      const canvas = document.getElementById("canvas-imbalance");
+    function drawImbalanceChart(ts, imb10, imb50e) {
+      const canvas = document.getElementById('imbChartCanvas');
+      if (!canvas) return;
       const { ctx, w, h } = setupCanvas(canvas);
       ctx.clearRect(0, 0, w, h);
 
-      const imb10 = series.imbalanceTop10 || [];
-      const imb50 = series.imbalanceTop50 || [];
-      if (imb10.length < 2) return;
-
-      const padL = 48, padR = 18, padT = 14, padB = 20;
+      const padL = 58, padR = 16, padT = 10, padB = 18;
       const plotW = w - padL - padR;
       const plotH = h - padT - padB;
 
-      ctx.strokeStyle = "#1e293b";
-      ctx.fillStyle = "#9ca3af";
-      ctx.font = "10px monospace";
-      [-1.0, -0.5, 0.0, 0.5, 1.0].forEach((val) => {
-        const y = padT + ((1.0 - val) / 2.0) * plotH;
-        ctx.beginPath();
-        ctx.moveTo(padL, y);
-        ctx.lineTo(w - padR, y);
-        ctx.stroke();
-        ctx.fillText(val.toFixed(1), 8, y + 3);
+      const xOf = i => padL + (i / Math.max(1, ts.length - 1)) * plotW;
+      const yOf = v => padT + (1 - (v + 1) / 2) * plotH;
+
+      const yZero = yOf(0);
+      const yUp = yOf(0.6);
+      const yDn = yOf(-0.6);
+
+      ctx.strokeStyle = 'rgba(0, 192, 118, 0.25)';
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath(); ctx.moveTo(padL, yUp); ctx.lineTo(w - padR, yUp); ctx.stroke();
+      ctx.strokeStyle = 'rgba(255, 77, 79, 0.25)';
+      ctx.beginPath(); ctx.moveTo(padL, yDn); ctx.lineTo(w - padR, yDn); ctx.stroke();
+      ctx.setLineDash([]);
+
+      ctx.strokeStyle = '#252b3b';
+      ctx.beginPath(); ctx.moveTo(padL, yZero); ctx.lineTo(w - padR, yZero); ctx.stroke();
+
+      ctx.strokeStyle = 'rgba(0, 192, 118, 0.65)';
+      ctx.lineWidth = 1.1;
+      ctx.beginPath();
+      imb10.forEach((v, i) => {
+        const x = xOf(i), y = yOf(v);
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
       });
+      ctx.stroke();
 
-      function plotImb(arr, color, width) {
-        ctx.strokeStyle = color;
-        ctx.lineWidth = width;
-        ctx.beginPath();
-        for (let i = 0; i < arr.length; i++) {
-          const x = padL + (i / (arr.length - 1)) * plotW;
-          const y = padT + ((1.0 - arr[i]) / 2.0) * plotH;
-          if (i === 0) ctx.moveTo(x, y);
-          else ctx.lineTo(x, y);
-        }
-        ctx.stroke();
-      }
-
-      plotImb(imb50, "#a855f7", 1.5);
-      plotImb(imb10, "#10b981", 1.5);
-
-      ctx.fillStyle = "#10b981";
-      ctx.fillText("── Imbalance Top 10", padL + 8, padT + 12);
-      ctx.fillStyle = "#a855f7";
-      ctx.fillText("── Imbalance Top 50 (Deep Book)", padL + 145, padT + 12);
+      ctx.strokeStyle = '#f5b800';
+      ctx.lineWidth = 2.0;
+      ctx.beginPath();
+      imb50e.forEach((v, i) => {
+        const x = xOf(i), y = yOf(Math.max(-1, Math.min(1, v * 2.5)));
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      });
+      ctx.stroke();
     }
 
-    function updateGauge(idVal, idBar, val, isSignedUnit = true) {
-      const elVal = document.getElementById(idVal);
-      const elBar = document.getElementById(idBar);
-      if (isSignedUnit) {
-        elVal.textContent = fmtSigned(val, 3);
-        elVal.className = colorClass(val);
-        const pct = Math.max(0, Math.min(100, ((Number(val) + 1) / 2) * 100));
-        elBar.style.width = pct + "%";
-      } else {
-        const pct = Math.max(0, Math.min(100, Number(val) * 100));
-        elVal.textContent = pct.toFixed(1) + "%";
-        elBar.style.width = pct + "%";
-      }
+    function renderPatternDiscoveryTab() {
+      const pd = STATE.pattern_discovery_30m || {};
+      const archs = pd.archetypes || [];
+      if (!archs.length) return;
+
+      const tbody = document.getElementById('archetypesTableBody');
+      tbody.innerHTML = archs.map((a, idx) => {
+        const net = Number(a.peak_net_bps || 0);
+        const gross = Number(a.peak_gross_bps || 0);
+        return `<tr class="${idx === SELECTED_ARCHETYPE_IDX ? 'selected-row' : ''}" style="cursor:pointer;" onclick="selectArchetype(${idx})">
+          <td>
+            <div style="font-weight:700; color:var(--text-primary);">${a.name}</div>
+            <div class="text-muted" style="font-size:11px; font-family:var(--font-sans);">${a.description}</div>
+          </td>
+          <td><span class="badge badge-cyan">${a.category}</span></td>
+          <td>${Number(a.signals || 0).toLocaleString('en-US')}</td>
+          <td><span class="badge badge-gold">${a.optimal_horizon}</span></td>
+          <td class="${gross >= 0 ? 'text-green' : 'text-red'}">${gross >= 0 ? '+' : ''}${gross.toFixed(2)} bps</td>
+          <td class="${net >= 0 ? 'text-green' : 'text-red'}" style="font-weight:700;">${net >= 0 ? '+' : ''}${net.toFixed(2)} bps</td>
+          <td>${Number(a.peak_win_rate_pct || 0).toFixed(1)}%</td>
+          <td><button class="btn btn-sm btn-primary" onclick="event.stopPropagation(); loadArchetypeToSimulator(${idx})">Załaduj do Symulatora →</button></td>
+        </tr>`;
+      }).join('');
+
+      drawSelectedArchetypeHorizonCurve(archs[SELECTED_ARCHETYPE_IDX] || archs[0]);
+      renderRegimeHeatmap();
     }
 
-    async function fetchDashboard(forceRefresh = false) {
-      const strat = document.getElementById("ctrl-strategy").value;
-      const mode = document.getElementById("ctrl-mode").value;
-      const fee = document.getElementById("ctrl-fee").value;
-      const tp = document.getElementById("ctrl-tp").value;
-      const sl = document.getElementById("ctrl-sl").value;
-      const holdSec = Number(document.getElementById("ctrl-hold").value || 600);
-      const lat = document.getElementById("ctrl-lat").value;
+    function selectArchetype(idx) {
+      SELECTED_ARCHETYPE_IDX = idx;
+      renderPatternDiscoveryTab();
+    }
 
-      const qs = new URLSearchParams({
-        strategy: strat,
-        mode: mode,
-        maker_fee_bps: fee,
-        tp_bps: tp,
-        sl_bps: sl,
-        max_hold_ms: String(holdSec * 1000),
-        latency_ms: lat,
-        refresh: forceRefresh ? "1" : "0",
+    function drawSelectedArchetypeHorizonCurve(arch) {
+      if (!arch) return;
+      document.getElementById('selectedPatternBadge').textContent = arch.name;
+      document.getElementById('horizonSweetSpot').textContent =
+        `Optymalny Horyzont (Sweet Spot): ${arch.optimal_horizon} (Brutto: +${arch.peak_gross_bps} bps | WinRate: ${arch.peak_win_rate_pct}%)`;
+
+      const curve = arch.horizon_curve || [];
+      const hBody = document.getElementById('horizonCurveTableBody');
+      hBody.innerHTML = curve.map(c => {
+        const g = Number(c.gross_bps || 0);
+        const n = Number(c.net_bps || 0);
+        const isOpt = c.horizon === arch.optimal_horizon;
+        return `<tr class="${isOpt ? 'selected-row' : ''}">
+          <td><b>${c.horizon}</b> ${isOpt ? '<span class="badge badge-gold">SWEET SPOT</span>' : ''}</td>
+          <td>${c.seconds}s</td>
+          <td>${c.samples}</td>
+          <td class="${g >= 0 ? 'text-green' : 'text-red'}">${g >= 0 ? '+' : ''}${g.toFixed(2)} bps</td>
+          <td class="${n >= 0 ? 'text-green' : 'text-red'}">${n >= 0 ? '+' : ''}${n.toFixed(2)} bps</td>
+          <td>${Number(c.win_rate_pct || 0).toFixed(1)}%</td>
+          <td class="text-muted">${Number(c.p25_bps || 0).toFixed(1)} / +${Number(c.p75_bps || 0).toFixed(1)} bps</td>
+        </tr>`;
+      }).join('');
+
+      const canvas = document.getElementById('horizonDecayCanvas');
+      if (!canvas || !curve.length) return;
+      const { ctx, w, h } = setupCanvas(canvas);
+      ctx.clearRect(0, 0, w, h);
+
+      const padL = 54, padR = 20, padT = 18, padB = 26;
+      const plotW = w - padL - padR;
+      const plotH = h - padT - padB;
+
+      const vals = curve.flatMap(c => [c.gross_bps, c.net_bps, c.p75_bps * 0.5, 0]);
+      const minV = Math.min(-6, ...vals) - 2;
+      const maxV = Math.max(8, ...vals) + 3;
+
+      const xOf = i => padL + (i / Math.max(1, curve.length - 1)) * plotW;
+      const yOf = v => padT + (1 - (v - minV) / Math.max(0.1, maxV - minV)) * plotH;
+
+      const zeroY = yOf(0);
+      ctx.strokeStyle = '#2a3142';
+      ctx.beginPath(); ctx.moveTo(padL, zeroY); ctx.lineTo(w - padR, zeroY); ctx.stroke();
+
+      ctx.strokeStyle = '#f5b800';
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      curve.forEach((c, i) => {
+        const x = xOf(i), y = yOf(c.gross_bps);
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
       });
+      ctx.stroke();
 
-      let data = null;
-      try {
-        const res = await fetch("/api/snapshot?" + qs.toString());
-        data = await res.json();
-      } catch (err) {
-        if (window.__INITIAL_SNAPSHOT__) {
-          data = window.__INITIAL_SNAPSHOT__;
-        } else {
-          document.getElementById("server-status").textContent = "Tryb offline — uruchom dashboard.py";
-          return;
-        }
+      ctx.strokeStyle = '#00c076';
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      curve.forEach((c, i) => {
+        const x = xOf(i), y = yOf(c.net_bps);
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      });
+      ctx.stroke();
+
+      curve.forEach((c, i) => {
+        const x = xOf(i);
+        const yg = yOf(c.gross_bps);
+        ctx.fillStyle = '#f5b800';
+        ctx.beginPath(); ctx.arc(x, yg, 3.5, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#9aa4b8';
+        ctx.font = '10px JetBrains Mono';
+        ctx.fillText(c.horizon, x - 10, h - 7);
+      });
+    }
+
+    function renderRegimeHeatmap() {
+      const pd = STATE.pattern_discovery_30m || {};
+      const cells = pd.regime_heatmap || [];
+      const hKey = document.getElementById('heatmapHorizonSelect')?.value || '10m';
+      const container = document.getElementById('regimeHeatmapContainer');
+      if (!container || !cells.length) return;
+
+      const imbHeaders = [
+        'Strong Sell (<-0.55)',
+        'Mod Sell (-0.55..-0.20)',
+        'Neutral (-0.20..+0.20)',
+        'Mod Buy (+0.20..+0.55)',
+        'Strong Buy (>+0.55)'
+      ];
+
+      let html = `<div class="hm-header">Deep 50 \\ Imb 10</div>`;
+      imbHeaders.forEach(h => { html += `<div class="hm-header">${h}</div>`; });
+
+      for (let r = 0; r < 5; r++) {
+        const rowCells = cells.filter(c => c.row === r).sort((a, b) => a.col - b.col);
+        if (!rowCells.length) continue;
+        html += `<div class="hm-row-label">${rowCells[0].deep_label}</div>`;
+        rowCells.forEach(c => {
+          const hData = (c.horizons && c.horizons[hKey]) || { mean_bps: 0, bull_pct: 50, samples: 0 };
+          const m = Number(hData.mean_bps || 0);
+          const bg = m > 0.5
+            ? `rgba(0, 192, 118, ${Math.min(0.45, Math.abs(m) / 14)})`
+            : (m < -0.5 ? `rgba(255, 77, 79, ${Math.min(0.45, Math.abs(m) / 14)})` : 'rgba(255,255,255,0.02)');
+          const colClass = m > 0.2 ? 'text-green' : (m < -0.2 ? 'text-red' : '');
+          html += `<div class="hm-cell" style="background:${bg};">
+            <div class="${colClass}" style="font-weight:700; font-size:12px;">${m >= 0 ? '+' : ''}${m.toFixed(2)} bps</div>
+            <div style="font-size:10px; color:var(--text-secondary);">Bull: ${hData.bull_pct}%</div>
+            <div style="font-size:9px; color:var(--text-muted);">N=${hData.samples}</div>
+          </div>`;
+        });
       }
-      if (data.status !== "ok") {
-        document.getElementById("server-status").textContent = "Oczekiwanie na dane Parquet...";
-        return;
-      }
+      container.innerHTML = html;
+    }
 
-      const latest = data.latest;
-      const obHealth = (data.health && data.health.orderbook) || {};
-      const trHealth = (data.health && data.health.trades) || {};
-      const liqHealth = (data.health && data.health.liquidations) || {};
-
-      document.getElementById("server-status").textContent =
-        "Ostatnia synchronizacja: " + new Date(data.server_ts).toLocaleTimeString() +
-        " | Sesje (Snapshots): " + (obHealth.snapshots || 0);
-
-      document.getElementById("kpi-mid").textContent = "$" + latest.midPrice.toLocaleString("en-US", { minimumFractionDigits: 2 });
-      document.getElementById("kpi-micro").textContent =
-        "Micro: $" + latest.microPrice.toFixed(2) + " (" + fmtSigned(latest.microPricePremiumBps, 4, " bps") + ")";
-
-      document.getElementById("kpi-ticks").textContent = Number(data.total_ticks).toLocaleString("pl-PL") + " ticków";
-      document.getElementById("kpi-streams").textContent =
-        "Trades: " + Number(trHealth.rows || 0).toLocaleString("pl-PL") +
-        " | Liquidations: " + Number(liqHealth.rows || 0);
-
-      document.getElementById("kpi-latency").textContent =
-        "P50: " + (obHealth.latency_p50_ms || 0) + " ms | P95: " + (obHealth.latency_p95_ms || 0) + " ms";
-      const hours = ((obHealth.duration_sec || 0) / 3600).toFixed(2);
-      document.getElementById("kpi-duration").textContent =
-        "Czas nagrań: " + hours + " godz. (" + (obHealth.duration_sec || 0) + "s)";
-
-      const activeSum =
-        (data.strategy_summaries || []).find((s) => s.strategy === strat) ||
-        (data.strategy_summaries || [])[0] ||
-        {};
-
-      const netEl = document.getElementById("kpi-net-bps");
-      netEl.textContent = fmtSigned(activeSum.net_bps, 2, " bps");
-      netEl.className = "kpi-value " + colorClass(activeSum.net_bps);
-      document.getElementById("kpi-net-usd").textContent =
-        "Zysk ($10k): " + fmtSigned(activeSum.net_usd, 2, " USD") +
-        " | Gross: " + fmtSigned(activeSum.gross_bps, 2, " bps");
-
-      const pfEl = document.getElementById("kpi-pf");
-      pfEl.textContent = "PF: " + Number(activeSum.profit_factor || 0).toFixed(2);
-      pfEl.className = "kpi-value " + (Number(activeSum.profit_factor || 0) >= 1.0 ? "pos" : "neg");
-      document.getElementById("kpi-winrate").textContent =
-        "Win Rate: " + Number(activeSum.win_rate_pct || 0).toFixed(1) + "% (" + (activeSum.trades || 0) + " transakcji)";
-
-      const shEl = document.getElementById("kpi-sharpe");
-      shEl.textContent = "Sharpe: " + Number(activeSum.sharpe || 0).toFixed(2);
-      shEl.className = "kpi-value " + colorClass(activeSum.sharpe);
-      document.getElementById("kpi-dd").textContent =
-        "Max Drawdown: -" + Number(activeSum.max_dd_bps || 0).toFixed(2) + " bps";
-
-      updateGauge("g-imb1", "bar-imb1", latest.imbalanceTop1, true);
-      updateGauge("g-imb10", "bar-imb10", latest.imbalanceTop10, true);
-      updateGauge("g-imb50", "bar-imb50", latest.imbalanceTop50, true);
-      updateGauge("g-tbr", "bar-tbr", latest.takerBuyRatio60s, false);
-
-      drawPriceChart(data.chart_series, data.trades);
-      drawEquityChart(data.equity_curve);
-      drawImbalanceChart(data.chart_series);
-
-      const stratTbody = document.querySelector("#table-strategies tbody");
-      stratTbody.innerHTML = "";
-      (data.strategy_summaries || []).forEach((s) => {
-        const tr = document.createElement("tr");
-        if (s.strategy === strat) {
-          tr.style.backgroundColor = "rgba(56, 189, 248, 0.12)";
-        }
-        tr.innerHTML = `
-          <td><strong>${s.strategy}</strong></td>
-          <td>${s.mode}</td>
+    function renderSimulatorTab() {
+      const summaries = STATE.strategy_summaries || [];
+      const activeStrat = STATE.active_params?.strategy || 'Optimized_Best_Config';
+      const sBody = document.getElementById('strategySummaryTableBody');
+      sBody.innerHTML = summaries.map(s => {
+        const net = Number(s.total_net_bps || 0);
+        const isSel = s.strategy === activeStrat;
+        return `<tr class="${isSel ? 'selected-row' : ''}" style="cursor:pointer;" onclick="document.getElementById('simStrategySelect').value='${s.strategy}'; runLiveSimulation();">
+          <td><b>${s.strategy}</b></td>
           <td>${s.trades}</td>
-          <td>${Number(s.win_rate_pct).toFixed(1)}%</td>
-          <td class="${colorClass(s.gross_bps)}">${fmtSigned(s.gross_bps, 2)}</td>
-          <td>${Number(s.fees_bps).toFixed(2)}</td>
-          <td class="${colorClass(s.net_bps)}"><strong>${fmtSigned(s.net_bps, 2)}</strong></td>
-          <td class="${colorClass(s.net_usd)}"><strong>${fmtSigned(s.net_usd, 2, " $")}</strong></td>
-          <td class="${s.profit_factor >= 1 ? 'pos' : 'neg'}">${Number(s.profit_factor).toFixed(2)}</td>
-          <td>${Number(s.max_dd_bps).toFixed(2)}</td>
-          <td class="${colorClass(s.sharpe)}">${Number(s.sharpe).toFixed(2)}</td>
-          <td>${Number(s.avg_hold_sec).toFixed(1)}s</td>
-        `;
-        stratTbody.appendChild(tr);
-      });
+          <td>${Number(s.win_rate_pct || 0).toFixed(1)}%</td>
+          <td>${Number(s.total_gross_bps || 0).toFixed(2)}</td>
+          <td class="text-muted">${Number(s.total_fee_bps || 0).toFixed(2)}</td>
+          <td class="${net >= 0 ? 'text-green' : 'text-red'}" style="font-weight:700;">${net >= 0 ? '+' : ''}${net.toFixed(2)} bps</td>
+          <td class="${net >= 0 ? 'text-green' : 'text-red'}">$${Number(s.total_net_usd || 0).toFixed(2)}</td>
+          <td>${Number(s.profit_factor || 0).toFixed(2)} / ${Number(s.sharpe_ratio || 0).toFixed(2)}</td>
+        </tr>`;
+      }).join('');
 
-      const tradesTbody = document.querySelector("#table-trades tbody");
-      tradesTbody.innerHTML = "";
-      const tradesList = data.trades || [];
-      document.getElementById("badge-trades-count").textContent = tradesList.length + " transakcji";
-      tradesList.slice().reverse().forEach((t, idx) => {
-        const tr = document.createElement("tr");
-        const sideBadge = t.side === "LONG"
-          ? `<span class="badge-long">LONG</span>`
-          : `<span class="badge-short">SHORT</span>`;
-        tr.innerHTML = `
-          <td>${tradesList.length - idx}</td>
-          <td>${sideBadge}</td>
-          <td>$${Number(t.entry_px).toFixed(1)}</td>
-          <td>$${Number(t.exit_px).toFixed(1)}</td>
-          <td>${(Number(t.hold_ms) / 1000).toFixed(1)}s</td>
-          <td>${t.exit_reason}</td>
-          <td class="${colorClass(t.gross_bps)}">${fmtSigned(t.gross_bps, 2)}</td>
-          <td>${Number(t.fee_bps).toFixed(1)}</td>
-          <td class="${colorClass(t.net_bps)}"><strong>${fmtSigned(t.net_bps, 2)}</strong></td>
-          <td class="${colorClass(t.net_usd)}">${fmtSigned(t.net_usd, 2, "$")}</td>
-        `;
-        tradesTbody.appendChild(tr);
-      });
+      drawHoldDistributionChart(STATE.hold_buckets || {});
 
-      const patTbody = document.querySelector("#table-patterns tbody");
-      patTbody.innerHTML = "";
-      (data.alpha_patterns || []).forEach((p) => {
-        const tr = document.createElement("tr");
-        const sideBadge = p.side === "LONG"
-          ? `<span class="badge-long">LONG</span>`
-          : `<span class="badge-short">SHORT</span>`;
-        tr.innerHTML = `
-          <td><strong>${p.pattern}</strong></td>
-          <td>${sideBadge}</td>
-          <td>${p.signals}</td>
-          <td class="${colorClass(p.edge_5s_bps)}">${fmtSigned(p.edge_5s_bps, 2)}</td>
-          <td class="${colorClass(p.edge_30s_bps)}">${fmtSigned(p.edge_30s_bps, 2)}</td>
-          <td>${Number(p.win_30s_pct).toFixed(1)}%</td>
-          <td class="${colorClass(p.edge_60s_bps)}">${fmtSigned(p.edge_60s_bps, 2)}</td>
-          <td class="${colorClass(p.edge_300s_bps)}"><strong>${fmtSigned(p.edge_300s_bps, 2)}</strong></td>
-          <td><strong>${Number(p.win_300s_pct).toFixed(1)}%</strong></td>
-        `;
-        patTbody.appendChild(tr);
+      const reasons = STATE.exit_reason_counts || {};
+      const pillsEl = document.getElementById('exitReasonPills');
+      pillsEl.innerHTML = Object.entries(reasons).map(([k, v]) =>
+        `<span class="badge badge-gold">${k}: ${v}</span>`
+      ).join('');
+
+      renderFullTradesTable();
+    }
+
+    function drawHoldDistributionChart(buckets) {
+      const canvas = document.getElementById('holdDistCanvas');
+      if (!canvas) return;
+      const { ctx, w, h } = setupCanvas(canvas);
+      ctx.clearRect(0, 0, w, h);
+
+      const keys = Object.keys(buckets);
+      const vals = keys.map(k => Number(buckets[k] || 0));
+      const maxV = Math.max(1, ...vals);
+
+      const padL = 40, padR = 20, padT = 16, padB = 26;
+      const plotW = w - padL - padR;
+      const plotH = h - padT - padB;
+      const barW = Math.max(18, (plotW / Math.max(1, keys.length)) - 16);
+
+      keys.forEach((k, i) => {
+        const v = vals[i];
+        const x = padL + i * (plotW / keys.length) + 8;
+        const bh = (v / maxV) * plotH;
+        const y = padT + plotH - bh;
+
+        ctx.fillStyle = 'rgba(0, 180, 216, 0.75)';
+        ctx.fillRect(x, y, barW, bh);
+
+        ctx.fillStyle = '#f2f5f9';
+        ctx.font = '11px JetBrains Mono';
+        ctx.fillText(String(v), x + barW / 2 - 4, y - 4);
+
+        ctx.fillStyle = '#9aa4b8';
+        ctx.font = '10px JetBrains Mono';
+        ctx.fillText(k, x + 2, h - 8);
       });
     }
 
-    function configureAutoRefresh() {
-      if (refreshTimer) clearInterval(refreshTimer);
-      const ms = Number(document.getElementById("ctrl-refresh").value || 0);
+    function renderFullTradesTable() {
+      const trades = STATE.trades || [];
+      const filter = document.getElementById('tradeFilterSelect')?.value || 'ALL';
+      const filtered = trades.filter(t => {
+        if (filter === 'WIN') return t.net_bps > 0;
+        if (filter === 'LOSS') return t.net_bps <= 0;
+        return true;
+      });
+      const tbody = document.getElementById('fullTradesTableBody');
+      tbody.innerHTML = filtered.map((t, idx) => {
+        const isLong = t.side === 1;
+        const net = Number(t.net_bps || 0);
+        const dt = new Date(t.entry_ts).toISOString().replace('T', ' ').slice(0, 19);
+        return `<tr>
+          <td>${idx + 1}</td>
+          <td><span class="badge ${isLong ? 'badge-long' : 'badge-short'}">${isLong ? 'LONG' : 'SHORT'}</span></td>
+          <td>${dt}</td>
+          <td>$${Number(t.entry_px).toFixed(2)}</td>
+          <td>$${Number(t.exit_px).toFixed(2)}</td>
+          <td>${(t.hold_ms / 1000).toFixed(1)}s (${(t.hold_ms / 60000).toFixed(1)}m)</td>
+          <td>${Number(t.gross_bps).toFixed(2)}</td>
+          <td class="text-muted">${Number(t.fee_bps).toFixed(2)}</td>
+          <td class="${net >= 0 ? 'text-green' : 'text-red'}" style="font-weight:700;">${net >= 0 ? '+' : ''}${net.toFixed(2)} bps</td>
+          <td class="${net >= 0 ? 'text-green' : 'text-red'}">$${Number(t.net_usd).toFixed(2)}</td>
+          <td><span class="badge badge-cyan">${t.exit_reason}</span></td>
+        </tr>`;
+      }).join('');
+    }
+
+    function renderExecutionTab() {
+      const exec = STATE.execution || {};
+      const demo = exec.demo_account || {};
+      const assets = demo.assets || [];
+
+      document.getElementById('execTotalEq').textContent =
+        '$' + Number(demo.total_equity_usd || 455956.95).toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
+      document.getElementById('execPermBadge').textContent = demo.perm || 'read_only,trade';
+
+      const grid = document.getElementById('execAssetGrid');
+      if (assets.length) {
+        grid.innerHTML = assets.map(a => `<div class="asset-box">
+          <div style="font-weight:700; color:var(--okx-gold); font-family:var(--font-mono);">${a.ccy}</div>
+          <div style="font-size:15px; font-weight:700; font-family:var(--font-mono); margin-top:2px;">${Number(a.availBal).toLocaleString('en-US')}</div>
+          <div class="text-muted" style="font-size:11px; font-family:var(--font-mono);">≈ $${Number(a.eqUsd).toLocaleString('en-US', {minimumFractionDigits:2})}</div>
+        </div>`).join('');
+      }
+
+      renderAuditTable();
+    }
+
+    function renderAuditTable() {
+      const events = STATE.execution?.audit_events || [];
+      const modeFilter = document.getElementById('auditModeFilter')?.value || 'ALL';
+      const filtered = events.filter(e => modeFilter === 'ALL' ? true : e.mode === modeFilter);
+
+      const tbody = document.getElementById('auditTableBody');
+      tbody.innerHTML = filtered.map(e => {
+        const dt = e.ts ? new Date(e.ts).toISOString().slice(11, 23) : '-';
+        const isOk = e.code === '0';
+        return `<tr>
+          <td>${dt}</td>
+          <td><span class="badge ${e.mode === 'DEMO' ? 'badge-gold' : 'badge-cyan'}">${e.mode}</span></td>
+          <td>${e.event}</td>
+          <td>${e.instId}</td>
+          <td>${e.side} / ${e.ordType}</td>
+          <td>${e.px} / ${e.sz}</td>
+          <td class="text-muted">${e.clOrdId} ${e.ordId !== '-' ? '→ ' + e.ordId : ''}</td>
+          <td class="${isOk ? 'text-green' : 'text-red'}"><b>${e.code}</b> ${e.sCode ? '(' + e.sCode + ')' : ''}</td>
+          <td>${Number(e.latency_ms || 0).toFixed(1)} ms</td>
+          <td>${e.msg}</td>
+        </tr>`;
+      }).join('');
+    }
+
+    function setupPolling() {
+      const sel = document.getElementById('pollIntervalSelect');
+      if (POLL_TIMER) clearInterval(POLL_TIMER);
+      const ms = Number(sel?.value || 5000);
       if (ms > 0) {
-        refreshTimer = setInterval(() => fetchDashboard(false), ms);
+        POLL_TIMER = setInterval(() => fetchDashboard(false), ms);
       }
     }
 
-    document.getElementById("ctrl-refresh").addEventListener("change", configureAutoRefresh);
-    document.getElementById("ctrl-strategy").addEventListener("change", () => fetchDashboard(false));
-    document.getElementById("ctrl-mode").addEventListener("change", () => fetchDashboard(false));
-    window.addEventListener("resize", () => fetchDashboard(false));
+    document.getElementById('pollIntervalSelect')?.addEventListener('change', setupPolling);
+    window.addEventListener('resize', () => renderAll());
 
-    fetchDashboard(true);
-    configureAutoRefresh();
+    if (STATE) {
+      renderAll();
+    }
+    fetchDashboard(false);
+    setupPolling();
   </script>
 </body>
 </html>

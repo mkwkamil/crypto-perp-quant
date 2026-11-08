@@ -24,6 +24,8 @@ class OKXMarketDataClient:
             orderbook_depth=config.orderbook_depth,
             flush_interval_sec=config.flush_interval_sec,
             feature_window_ms=config.feature_window_ms,
+            exec_mode=config.exec_mode,
+            contracts=config.contracts,
         )
         self._stop_event = asyncio.Event()
 

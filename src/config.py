@@ -31,3 +31,5 @@ class IngestionConfig:
     ping_timeout_sec: float = 30.0
     base_backoff_sec: float = 1.0
     max_backoff_sec: float = 60.0
+    exec_mode: str = "DRY_RUN"
+    contracts: int = 1

@@ -42,6 +42,8 @@ class MicroBatchBuffer:
         orderbook_depth: int = 50,
         flush_interval_sec: float = 60.0,
         feature_window_ms: int = 60000,
+        exec_mode: str = "DRY_RUN",
+        contracts: int = 1,
     ):
         self.limits = limits
         self.storage = storage
@@ -58,6 +60,8 @@ class MicroBatchBuffer:
         )
         self.live_paper = LivePaperExecutionEngine(
             instrument=self.target_instrument,
+            exec_mode=exec_mode,
+            contracts=contracts,
         )
         now = time.monotonic()
         self.buffers: Dict[str, List[Dict[str, Any]]] = {

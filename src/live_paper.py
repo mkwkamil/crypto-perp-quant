@@ -6,6 +6,7 @@ import math
 from pathlib import Path
 from typing import Any, Callable, Deque, Dict, List, Optional, Tuple
 
+from src.execution_okx import OKXV5ExecutionGateway
 from src.optimizer import StrategyParams, build_parametric_signal
 from src.strategy import STRATEGIES
 
@@ -19,7 +20,11 @@ class PendingMakerOrder:
     signal_ts: int
     active_after_ts: int
     expire_ts: int
+    cl_ord_id: str = ""
+    initial_ref_px: float = 0.0
     limit_px: Optional[float] = None
+    queue_ahead_sz: float = 0.0
+    prev_top1_vol: float = 0.0
 
 
 @dataclass
@@ -33,6 +38,7 @@ class OpenPaperPosition:
     sl_px: float
     max_hold_ms: int
     unrealized_bps: float = 0.0
+    peak_passive_bps: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -61,12 +67,17 @@ class LivePaperExecutionEngine:
         config_file: Path = Path("best_strategy_config.json"),
         jsonl_log_path: Path = Path("live_paper_trades.jsonl"),
         execution_latency_ms: int = 150,
-        max_fill_wait_ms: int = 8000,
+        max_fill_wait_ms: int = 10000,
         cooldown_ms: int = 15000,
         maker_fee_bps: float = 2.0,
         taker_fee_bps: float = 5.0,
+        queue_fraction: float = 0.25,
+        enable_order_pegging: bool = True,
+        enable_dynamic_exit: bool = True,
         notional_usd: float = 10000.0,
         enabled: bool = True,
+        exec_mode: str = "DRY_RUN",
+        contracts: int = 1,
     ):
         self.instrument = instrument
         self.config_file = config_file
@@ -76,8 +87,16 @@ class LivePaperExecutionEngine:
         self.cooldown_ms = cooldown_ms
         self.maker_fee_bps = maker_fee_bps
         self.taker_fee_bps = taker_fee_bps
+        self.queue_fraction = queue_fraction
+        self.enable_order_pegging = enable_order_pegging
+        self.enable_dynamic_exit = enable_dynamic_exit
         self.notional_usd = notional_usd
         self.enabled = enabled
+        self.gateway = OKXV5ExecutionGateway(
+            mode=exec_mode,
+            instrument=instrument,
+            contracts=contracts,
+        )
 
         self.strategy_name = "Institutional_Ensemble_Alpha"
         self.tp_bps = 18.0
@@ -143,6 +162,22 @@ class LivePaperExecutionEngine:
         std_val = math.sqrt(var_val)
         return mean_val, (std_val if std_val > 1e-9 else 1.0)
 
+    @staticmethod
+    def _extract_top1_vol(ob_record: Dict[str, Any], side: int) -> float:
+        if side == 1:
+            if "bidVolTop1" in ob_record:
+                return float(ob_record["bidVolTop1"])
+            bids = ob_record.get("bids")
+            if bids and len(bids) > 0 and len(bids[0]) >= 2:
+                return float(bids[0][1])
+            return 20.0
+        if "askVolTop1" in ob_record:
+            return float(ob_record["askVolTop1"])
+        asks = ob_record.get("asks")
+        if asks and len(asks) > 0 and len(asks[0]) >= 2:
+            return float(asks[0][1])
+        return 20.0
+
     def on_liquidation(self, sz: float, side: str, ts: int) -> None:
         signed_sz = sz if side == "buy" else -sz
         self._cum_liq_signed += signed_sz
@@ -156,12 +191,28 @@ class LivePaperExecutionEngine:
             po = self.pending_order
             if ts > po.active_after_ts and ts <= po.expire_ts:
                 limit_px = float(po.limit_px)
-                if (po.side == 1 and px <= limit_px) or (
-                    po.side == -1 and px >= limit_px
-                ):
-                    self._activate_position(po, entry_ts=ts, entry_px=limit_px)
-                    self.pending_order = None
-                    return None
+                if po.side == 1:
+                    if px < limit_px:
+                        self._activate_position(po, entry_ts=ts, entry_px=limit_px)
+                        self.pending_order = None
+                        return None
+                    if px == limit_px and side == "sell":
+                        po.queue_ahead_sz -= sz
+                        if po.queue_ahead_sz <= 0.0:
+                            self._activate_position(po, entry_ts=ts, entry_px=limit_px)
+                            self.pending_order = None
+                            return None
+                else:
+                    if px > limit_px:
+                        self._activate_position(po, entry_ts=ts, entry_px=limit_px)
+                        self.pending_order = None
+                        return None
+                    if px == limit_px and side == "buy":
+                        po.queue_ahead_sz -= sz
+                        if po.queue_ahead_sz <= 0.0:
+                            self._activate_position(po, entry_ts=ts, entry_px=limit_px)
+                            self.pending_order = None
+                            return None
 
         if self.open_position is not None:
             pos = self.open_position
@@ -230,38 +281,114 @@ class LivePaperExecutionEngine:
         liq_vol_15s = self._cum_liq_abs - prev_liq_abs
         self._liq_win.append((self._cum_liq_signed, self._cum_liq_abs))
 
+        imb10_ema = (
+            sum(self._imb10_win) / len(self._imb10_win) if self._imb10_win else 0.0
+        )
+        imb50_ema = (
+            sum(self._imb50_win) / len(self._imb50_win) if self._imb50_win else 0.0
+        )
+
         if self.pending_order is not None:
             po = self.pending_order
+            cur_top1 = self._extract_top1_vol(ob_record, po.side)
             if ts > po.expire_ts:
+                if po.cl_ord_id:
+                    self.gateway.cancel_maker_order_sync(po.cl_ord_id)
                 self.cancelled_orders += 1
                 logger.info(
                     f"[LIVE PAPER] Order expired unfilled | side={'LONG' if po.side == 1 else 'SHORT'} "
-                    f"| limit_px={po.limit_px}"
+                    f"| limit_px={po.limit_px} | rem_queue={po.queue_ahead_sz:.2f}"
                 )
                 self.pending_order = None
             elif ts >= po.active_after_ts:
                 if po.limit_px is None:
-                    po.limit_px = best_bid if po.side == 1 else best_ask
+                    target_px = best_bid if po.side == 1 else best_ask
+                    spread_val = max(0.0, best_ask - best_bid)
+                    lat_val = max(0, int(signal_record.get("latencyMs", 150)))
+                    ok, cl_id_or_reason, _ = self.gateway.place_maker_entry_sync(
+                        side=po.side,
+                        limit_px=target_px,
+                        spread=spread_val,
+                        latency_ms=lat_val,
+                    )
+                    if not ok:
+                        logger.warning(
+                            f"[LIVE PAPER] Order blocked by RiskGuard/OKX: {cl_id_or_reason}"
+                        )
+                        self.pending_order = None
+                        return None
+                    po.cl_ord_id = cl_id_or_reason
+                    po.limit_px = target_px
+                    po.initial_ref_px = float(po.limit_px)
+                    po.queue_ahead_sz = self.queue_fraction * max(1.0, cur_top1)
+                    po.prev_top1_vol = cur_top1
                     logger.info(
-                        f"[LIVE PAPER] Maker Limit Placed | strategy={po.strategy} "
-                        f"| side={'LONG' if po.side == 1 else 'SHORT'} | limit_px={po.limit_px:.2f}"
+                        f"[LIVE PAPER] Maker Limit Placed ({self.gateway.mode}) | clOrdId={po.cl_ord_id} "
+                        f"| strategy={po.strategy} | side={'LONG' if po.side == 1 else 'SHORT'} "
+                        f"| limit_px={po.limit_px:.2f} | queue_ahead={po.queue_ahead_sz:.2f}"
                     )
                 else:
                     l_px = float(po.limit_px)
-                    if (po.side == 1 and (best_ask <= l_px or best_bid < l_px)) or (
-                        po.side == -1 and (best_bid >= l_px or best_ask > l_px)
-                    ):
-                        self._activate_position(po, entry_ts=ts, entry_px=l_px)
-                        self.pending_order = None
+                    if po.side == 1:
+                        if best_ask <= l_px or best_bid < l_px:
+                            self._activate_position(po, entry_ts=ts, entry_px=l_px)
+                            self.pending_order = None
+                        elif best_bid == l_px:
+                            vol_canceled = max(0.0, po.prev_top1_vol - cur_top1) * 0.5
+                            po.queue_ahead_sz -= vol_canceled
+                            po.prev_top1_vol = cur_top1
+                            if po.queue_ahead_sz <= 0.0:
+                                self._activate_position(po, entry_ts=ts, entry_px=l_px)
+                                self.pending_order = None
+                        elif (
+                            self.enable_order_pegging
+                            and best_bid > l_px
+                            and ((best_bid - po.initial_ref_px) / po.initial_ref_px * 10000.0) <= 2.5
+                            and imb_10 > 0.55
+                        ):
+                            po.limit_px = best_bid
+                            po.queue_ahead_sz = self.queue_fraction * max(1.0, cur_top1)
+                            po.prev_top1_vol = cur_top1
+                            if po.cl_ord_id:
+                                self.gateway.amend_maker_order_sync(po.cl_ord_id, best_bid)
+                    else:
+                        if best_bid >= l_px or best_ask > l_px:
+                            self._activate_position(po, entry_ts=ts, entry_px=l_px)
+                            self.pending_order = None
+                        elif best_ask == l_px:
+                            vol_canceled = max(0.0, po.prev_top1_vol - cur_top1) * 0.5
+                            po.queue_ahead_sz -= vol_canceled
+                            po.prev_top1_vol = cur_top1
+                            if po.queue_ahead_sz <= 0.0:
+                                self._activate_position(po, entry_ts=ts, entry_px=l_px)
+                                self.pending_order = None
+                        elif (
+                            self.enable_order_pegging
+                            and best_ask < l_px
+                            and ((po.initial_ref_px - best_ask) / po.initial_ref_px * 10000.0) <= 2.5
+                            and imb_10 < -0.55
+                        ):
+                            po.limit_px = best_ask
+                            po.queue_ahead_sz = self.queue_fraction * max(1.0, cur_top1)
+                            po.prev_top1_vol = cur_top1
+                            if po.cl_ord_id:
+                                self.gateway.amend_maker_order_sync(po.cl_ord_id, best_ask)
 
         if self.open_position is not None:
             pos = self.open_position
             if ts <= pos.entry_ts:
                 return None
             mark_px = best_bid if pos.side == 1 else best_ask
+            passive_px = best_ask if pos.side == 1 else best_bid
             pos.unrealized_bps = (
                 pos.side * (mark_px - pos.entry_px) / pos.entry_px * 10000.0
             )
+            passive_gross_bps = (
+                pos.side * (passive_px - pos.entry_px) / pos.entry_px * 10000.0
+            )
+            if passive_gross_bps > pos.peak_passive_bps:
+                pos.peak_passive_bps = passive_gross_bps
+
             hold_ms = ts - pos.entry_ts
 
             if pos.side == 1:
@@ -295,11 +422,41 @@ class LivePaperExecutionEngine:
                         is_taker_exit=True,
                     )
 
+            if self.enable_dynamic_exit:
+                signed_imb10 = imb10_ema * pos.side
+                signed_imb50 = imb50_ema * pos.side
+                trail_act = max(14.0, self.tp_bps * 0.80)
+
+                if (
+                    pos.peak_passive_bps >= trail_act
+                    and (pos.peak_passive_bps - passive_gross_bps) >= 3.0
+                    and passive_gross_bps >= 10.5
+                    and signed_imb10 < -0.25
+                ):
+                    return self._close_position(
+                        exit_ts=ts,
+                        exit_px=passive_px,
+                        exit_reason="TRAILING_MAKER_TP",
+                        is_taker_exit=False,
+                    )
+
+                if (
+                    hold_ms >= 60000
+                    and passive_gross_bps >= 12.0
+                    and signed_imb10 < -0.60
+                    and signed_imb50 < -0.25
+                ):
+                    return self._close_position(
+                        exit_ts=ts,
+                        exit_px=passive_px,
+                        exit_reason="BOOK_FLIP_PROFIT",
+                        is_taker_exit=False,
+                    )
+
             if hold_ms >= pos.max_hold_ms:
-                passive_exit_px = best_ask if pos.side == 1 else best_bid
                 return self._close_position(
                     exit_ts=ts,
-                    exit_px=passive_exit_px,
+                    exit_px=passive_px,
                     exit_reason="TIME_EXPIRY",
                     is_taker_exit=False,
                 )
@@ -319,8 +476,6 @@ class LivePaperExecutionEngine:
         cvd_mean, cvd_std = self._mean_std(self._cvd60_win)
         ofi_z = (ofi_tick - ofi_mean) / ofi_std
         cvd_z = (cvd_60s - cvd_mean) / cvd_std
-        imb10_ema = sum(self._imb10_win) / len(self._imb10_win)
-        imb50_ema = sum(self._imb50_win) / len(self._imb50_win)
 
         px_chg_5s_bps = (
             ((mid_px - self._mid_ticks[-51]) / mid_px * 10000.0)
@@ -379,6 +534,7 @@ class LivePaperExecutionEngine:
             sl_px=sl_px,
             max_hold_ms=self.max_hold_ms,
             unrealized_bps=0.0,
+            peak_passive_bps=0.0,
         )
         logger.info(
             f"[LIVE PAPER] MAKER FILLED -> OPEN {'LONG' if po.side == 1 else 'SHORT'} "
@@ -406,6 +562,14 @@ class LivePaperExecutionEngine:
         net_bps = gross_bps - fee_bps
         net_usd = self.notional_usd * (net_bps / 10000.0)
         local_ts = max(exit_ts, int(exit_ts))
+
+        self.gateway.close_position_sync(
+            open_side=pos.side,
+            exit_px=exit_px,
+            is_taker_exit=is_taker_exit,
+            net_bps=net_bps,
+            net_usd=net_usd,
+        )
 
         completed = CompletedPaperTrade(
             instId=self.instrument,
@@ -459,6 +623,7 @@ class LivePaperExecutionEngine:
 
         return {
             "strategy": self.strategy_name,
+            "exec_mode": self.gateway.mode,
             "state": state,
             "unrealized_bps": unrealized,
             "completed_trades": total,
@@ -466,4 +631,7 @@ class LivePaperExecutionEngine:
             "win_rate_pct": win_rate,
             "realized_net_bps": net_bps_sum,
             "realized_net_usd": net_usd_sum,
+            "orders_dispatched": self.gateway.orders_dispatched,
+            "orders_amended": self.gateway.orders_amended,
+            "kill_switch": self.gateway.risk_guard.kill_switch_active,
         }

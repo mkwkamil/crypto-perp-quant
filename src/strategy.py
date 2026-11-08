@@ -12,7 +12,10 @@ class ExecutionConfig:
     taker_fee_bps: float = 5.0
     execution_latency_ms: int = 150
     strict_maker_fill: bool = True
-    max_fill_wait_ms: int = 8000
+    queue_fraction: float = 0.25
+    enable_order_pegging: bool = True
+    enable_dynamic_exit: bool = True
+    max_fill_wait_ms: int = 10000
     tp_bps: float = 18.0
     sl_bps: float = 25.0
     max_hold_ms: int = 600000
@@ -156,11 +159,19 @@ class HFTBacktestEngine:
                 continue
 
             order_session = int(order_row["session_id"])
-            limit_px = (
+            initial_ref_px = (
                 float(order_row["bestBid"])
                 if side == 1
                 else float(order_row["bestAsk"])
             )
+            limit_px = initial_ref_px
+            top1_vol = float(
+                order_row.get("bidVolTop1", 20.0)
+                if side == 1
+                else order_row.get("askVolTop1", 20.0)
+            )
+            queue_ahead = self.config.queue_fraction * max(1.0, top1_vol)
+            prev_top1_vol = top1_vol
 
             entry_idx = order_idx
             entry_px = (
@@ -182,26 +193,76 @@ class HFTBacktestEngine:
                         break
                     if (int(scan_row["ts"]) - order_ts) > self.config.max_fill_wait_ms:
                         break
+
+                    s_bid = float(scan_row["bestBid"])
+                    s_ask = float(scan_row["bestAsk"])
+                    tr_min = float(scan_row["tradeMinPx"])
+                    tr_max = float(scan_row["tradeMaxPx"])
+                    cur_top1 = float(
+                        scan_row.get("bidVolTop1", 20.0)
+                        if side == 1
+                        else scan_row.get("askVolTop1", 20.0)
+                    )
+
                     if side == 1:
-                        if (
-                            float(scan_row["tradeMinPx"]) <= limit_px
-                            or float(scan_row["bestAsk"]) <= limit_px
-                            or float(scan_row["bestBid"]) < limit_px
-                        ):
+                        if tr_min < limit_px or s_ask <= limit_px or s_bid < limit_px:
                             filled = True
                             entry_idx = fill_scan_idx
                             entry_px = limit_px
                             break
+                        if s_bid == limit_px:
+                            vol_traded = (
+                                float(scan_row.get("sellVolBucket", 0.0))
+                                if tr_min <= limit_px
+                                else 0.0
+                            )
+                            vol_canceled = max(0.0, prev_top1_vol - cur_top1) * 0.5
+                            queue_ahead -= vol_traded + vol_canceled
+                            prev_top1_vol = cur_top1
+                            if queue_ahead <= 0.0:
+                                filled = True
+                                entry_idx = fill_scan_idx
+                                entry_px = limit_px
+                                break
+                        elif (
+                            self.config.enable_order_pegging
+                            and s_bid > limit_px
+                            and ((s_bid - initial_ref_px) / initial_ref_px * 10000.0) <= 2.5
+                            and float(scan_row.get("imbalanceTop10", 0.0)) > 0.55
+                        ):
+                            limit_px = s_bid
+                            queue_ahead = self.config.queue_fraction * max(1.0, cur_top1)
+                            prev_top1_vol = cur_top1
                     else:
-                        if (
-                            float(scan_row["tradeMaxPx"]) >= limit_px
-                            or float(scan_row["bestBid"]) >= limit_px
-                            or float(scan_row["bestAsk"]) > limit_px
-                        ):
+                        if tr_max > limit_px or s_bid >= limit_px or s_ask > limit_px:
                             filled = True
                             entry_idx = fill_scan_idx
                             entry_px = limit_px
                             break
+                        if s_ask == limit_px:
+                            vol_traded = (
+                                float(scan_row.get("buyVolBucket", 0.0))
+                                if tr_max >= limit_px
+                                else 0.0
+                            )
+                            vol_canceled = max(0.0, prev_top1_vol - cur_top1) * 0.5
+                            queue_ahead -= vol_traded + vol_canceled
+                            prev_top1_vol = cur_top1
+                            if queue_ahead <= 0.0:
+                                filled = True
+                                entry_idx = fill_scan_idx
+                                entry_px = limit_px
+                                break
+                        elif (
+                            self.config.enable_order_pegging
+                            and s_ask < limit_px
+                            and ((initial_ref_px - s_ask) / initial_ref_px * 10000.0) <= 2.5
+                            and float(scan_row.get("imbalanceTop10", 0.0)) < -0.55
+                        ):
+                            limit_px = s_ask
+                            queue_ahead = self.config.queue_fraction * max(1.0, cur_top1)
+                            prev_top1_vol = cur_top1
+
                     fill_scan_idx += 1
 
             if not filled:
@@ -220,6 +281,7 @@ class HFTBacktestEngine:
             exit_reason = "TIME_EXPIRY"
             is_taker_exit = is_taker_mode
             exit_px = entry_px
+            peak_passive_bps = 0.0
 
             while exit_idx < n:
                 cur_row = rows[exit_idx]
@@ -250,6 +312,11 @@ class HFTBacktestEngine:
                 tr_max = float(cur_row["tradeMaxPx"])
                 hold_time = cur_ts - entry_ts
 
+                passive_px = cur_ask if side == 1 else cur_bid
+                passive_gross_bps = side * (passive_px - entry_px) / entry_px * 10000.0
+                if passive_gross_bps > peak_passive_bps:
+                    peak_passive_bps = passive_gross_bps
+
                 if side == 1:
                     if cur_bid >= tp_target_px or tr_max >= tp_target_px:
                         exit_reason = "TAKE_PROFIT"
@@ -271,6 +338,35 @@ class HFTBacktestEngine:
                         exit_reason = "STOP_LOSS"
                         exit_px = cur_ask
                         is_taker_exit = True
+                        break
+
+                if self.config.enable_dynamic_exit and not is_taker_mode:
+                    imb10_ema = float(cur_row.get("imbalanceTop10Ema", 0.0))
+                    imb50_ema = float(cur_row.get("imbalanceTop50Ema", 0.0))
+                    signed_imb10 = imb10_ema * side
+                    signed_imb50 = imb50_ema * side
+                    trail_act = max(14.0, self.config.tp_bps * 0.80)
+
+                    if (
+                        peak_passive_bps >= trail_act
+                        and (peak_passive_bps - passive_gross_bps) >= 3.0
+                        and passive_gross_bps >= 10.5
+                        and signed_imb10 < -0.25
+                    ):
+                        exit_reason = "TRAILING_MAKER_TP"
+                        exit_px = passive_px
+                        is_taker_exit = False
+                        break
+
+                    if (
+                        hold_time >= 60000
+                        and passive_gross_bps >= 12.0
+                        and signed_imb10 < -0.60
+                        and signed_imb50 < -0.25
+                    ):
+                        exit_reason = "BOOK_FLIP_PROFIT"
+                        exit_px = passive_px
+                        is_taker_exit = False
                         break
 
                 if hold_time >= self.config.max_hold_ms:
@@ -438,6 +534,9 @@ class HFTBacktestEngine:
                 taker_fee_bps=base_config.taker_fee_bps,
                 execution_latency_ms=lat,
                 strict_maker_fill=base_config.strict_maker_fill,
+                queue_fraction=base_config.queue_fraction,
+                enable_order_pegging=base_config.enable_order_pegging,
+                enable_dynamic_exit=base_config.enable_dynamic_exit,
                 max_fill_wait_ms=base_config.max_fill_wait_ms,
                 tp_bps=base_config.tp_bps,
                 sl_bps=base_config.sl_bps,

@@ -92,6 +92,18 @@ class MicrostructureResearchEngine:
                     "bestAsk",
                     "bidVolTop10",
                     "askVolTop10",
+                    pl.col("bids")
+                    .list.first()
+                    .list.get(1)
+                    .cast(pl.Float64)
+                    .fill_null(1.0)
+                    .alias("bidVolTop1"),
+                    pl.col("asks")
+                    .list.first()
+                    .list.get(1)
+                    .cast(pl.Float64)
+                    .fill_null(1.0)
+                    .alias("askVolTop1"),
                 ]
             )
             .sort("ts")
@@ -140,6 +152,14 @@ class MicrostructureResearchEngine:
                             .then(pl.col("sz"))
                             .otherwise(-pl.col("sz"))
                             .alias("signed_sz"),
+                            pl.when(pl.col("side") == "buy")
+                            .then(pl.col("sz"))
+                            .otherwise(0.0)
+                            .alias("buy_sz"),
+                            pl.when(pl.col("side") == "sell")
+                            .then(pl.col("sz"))
+                            .otherwise(0.0)
+                            .alias("sell_sz"),
                         ]
                     )
                     .group_by("bucket_ts")
@@ -148,6 +168,8 @@ class MicrostructureResearchEngine:
                             pl.col("px").min().alias("tradeMinPx"),
                             pl.col("px").max().alias("tradeMaxPx"),
                             pl.col("signed_sz").sum().alias("bucketDelta"),
+                            pl.col("buy_sz").sum().alias("buyVolBucket"),
+                            pl.col("sell_sz").sum().alias("sellVolBucket"),
                             pl.col("count").sum().alias("bucketCount"),
                         ]
                     )
@@ -166,6 +188,8 @@ class MicrostructureResearchEngine:
                 [
                     pl.col("bestBid").alias("tradeMinPx"),
                     pl.col("bestAsk").alias("tradeMaxPx"),
+                    pl.lit(0.0).alias("buyVolBucket"),
+                    pl.lit(0.0).alias("sellVolBucket"),
                 ]
             )
         else:
@@ -173,6 +197,8 @@ class MicrostructureResearchEngine:
                 [
                     pl.col("tradeMinPx").fill_null(pl.col("bestBid")),
                     pl.col("tradeMaxPx").fill_null(pl.col("bestAsk")),
+                    pl.col("buyVolBucket").fill_null(0.0),
+                    pl.col("sellVolBucket").fill_null(0.0),
                 ]
             )
 
