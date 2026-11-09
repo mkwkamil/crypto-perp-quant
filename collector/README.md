@@ -1,6 +1,47 @@
 # OKX Multi-Instrument Collector (BTC, ETH, SOL + dowolne pary na żywo)
 
-Niezależny pakiet mikroserwisu zbierającego dane rynkowe z giełdy OKX (L2 OrderBook, transakcje, likwidacje, funding rate) oraz newsy RSS (CoinDesk, Cointelegraph) wprost do skompresowanych plików Apache Parquet.
+Niezależny pakiet mikroserwisu zbierającego dane rynkowe z giełdy OKX (L2 OrderBook, głęboki arkusz, transakcje, likwidacje, funding, open interest, mark/index price, statystyki Rubik) oraz newsy (10 źródeł RSS/Atom + ogłoszenia OKX) wprost do skompresowanych plików Apache Parquet.
+
+## Zbierane strumienie (`data/stream=<nazwa>/date=YYYY-MM-DD/`)
+
+| Strumień | Źródło | Częstotliwość | Ok. rozmiar / dzień (6 instr.) |
+|---|---|---|---|
+| `orderbook` | WS `books`, top-50 poziomów | każda zmiana (~10/s na instrument) | 800 MB |
+| `signals` | cechy L2/CVD liczone na żywo | jak `orderbook` | 350 MB |
+| `depth` | WS `books`, pełne 400 poziomów | co 5 s (`--deep-interval`) | 340 MB |
+| `book_full` | REST `books-full`, do 5000 poziomów (BTC ±1%, ETH ±2,5%) | co 60 s (`--full-book-interval`) | 550 MB |
+| `trades` | WS `trades` | każda transakcja | 40 MB |
+| `funding` | WS `funding-rate` (swapy) | push OKX | 12 MB |
+| `liquidations` | WS `liquidation-orders` | każda likwidacja | 2 MB |
+| `mark_price` | WS `mark-price` (swapy) | ~5/s | 25 MB |
+| `index_price` | WS `index-tickers` (np. BTC-USDT) | ~3/s | 35 MB |
+| `open_interest` | WS `open-interest` (swapy) | ~co 10 s | 5 MB |
+| `rubik` | REST Rubik: long/short ratio (konta, top traderzy, pozycje), taker volume, OI, margin loan ratio | co 5 min, interwał 5m; pierwszy start dociąga 48 h historii | <1 MB |
+| `news` | CoinDesk, CoinTelegraph, TheBlock, Decrypt, BitcoinMagazine, CryptoSlate, TheDefiant, Blockworks, Fed, SEC + ogłoszenia OKX (listingi, delistingi, trading updates, wstrzymania wpłat/wypłat) | co 60 s | <1 MB |
+
+Razem ok. **2,1 GB/dzień**, czyli ok. **130 GB na 60 dni**. Poziomy w `orderbook`/`depth` mają format WS `[price, size, "0", orders]`, a w `book_full` format REST `[price, size, orders]`. Rozmiary w swapach są w kontraktach. `rubik` jest w formacie długim: `metric, ccy, instId, period, ts, field, value`.
+
+## Miejsce na dysku i retencja
+
+Po każdej udanej synchronizacji `./sync_data.sh` zapisuje na serwerze `data/.synced_through` (ostatni pełny dzień UTC skopiowany na Maca). Kolektor co 5 minut:
+
+1. przy wolnym miejscu poniżej `--min-free-gb` (domyślnie 5 GB) usuwa najstarsze dni **już zsynchronizowane**,
+2. dopiero poniżej `--emergency-free-gb` (domyślnie 1,5 GB) usuwa najstarsze dni **niezsynchronizowane** (log CRITICAL, lista w `lost_unsynced_partitions`); bieżący dzień nigdy nie jest usuwany.
+
+`.collector_status.json` raportuje `unsynced_gb`, `unprotected_gb` (bez kopii na Macu ani w chmurze), `last_full_day_gb` i `est_days_until_full`.
+
+## Automatyczny backup serwer → Google Drive
+
+Timer systemd `okx-cloud-backup.timer` co godzinę (o :20) uruchamia `cloud_backup.sh`. Skrypt wysyła na Google Drive każdy zakończony dzień UTC jako `okx-collector-data/date=YYYY-MM-DD/stream=<nazwa>.tar` (bez kompresji, bo Parquet jest już skompresowany), streamingowo i bez plików tymczasowych na dysku. Każde archiwum weryfikuje sumą MD5 po stronie Google. Potwierdzone dni trafiają do `data/.cloud_backed_up` i od tej chwili strażnik dysku traktuje je jak zsynchronizowane. Bieżący dzień jest wysyłany ok. 00:20 UTC następnego dnia. Nieudane wysyłki są ponawiane co godzinę. Log: `/var/log/okx-cloud-backup.log`, status: `data/.cloud_backup_status.json`.
+
+Jednorazowa konfiguracja:
+
+1. [Google Cloud Console](https://console.cloud.google.com/): nowy projekt → *APIs & Services → Library* → włącz **Google Drive API**.
+2. *Google Auth Platform → Branding*: nazwa aplikacji i e-mail. *Audience*: typ **External**, potem **Publish app** (status *In production*). W trybie *Testing* Google unieważnia token po 7 dniach i backup przestałby działać.
+3. *Clients → Create client* → typ **Desktop app** → skopiuj *Client ID* i *Client secret*.
+4. Na Macu: `./setup_cloud_backup.sh`. Skrypt otwiera tunel SSH i uruchamia konfigurację na serwerze. Wklej ID i secret, otwórz wyświetlony link `http://127.0.0.1:53682/auth?...` w przeglądarce, zaloguj się i zaakceptuj. Token zostaje tylko na serwerze, z uprawnieniem `drive.file` (dostęp wyłącznie do plików utworzonych przez backup).
+
+Odtworzenie danych na Macu z pobranego folderu `okx-collector-data` (albo ze ścieżki aplikacji Google Drive): `./restore_from_drive.sh <folder>`.
 
 ## Zawartość katalogu
 
@@ -13,6 +54,9 @@ collector/
 ├── okx-collector.service      # Plik jednostki systemd (autostart i restart)
 ├── okx-collector.logrotate    # Automatyczna rotacja logów w /var/log/
 ├── deploy_server.sh           # Skrypt instalacji/aktualizacji na serwerze
+├── cloud_backup.sh            # Backup zakończonych dni na Google Drive (rclone) + konfiguracja
+├── okx-cloud-backup.service   # Jednostka systemd backupu
+├── okx-cloud-backup.timer     # Uruchamianie backupu co godzinę
 ├── Dockerfile                 # Konteneryzacja Docker
 ├── docker-compose.yml         # Uruchomienie w Dockerze
 ├── README.md                  # Niniejsza instrukcja
@@ -96,3 +140,4 @@ Po pierwszym uruchomieniu adres IP zostanie zapamiętany w `.collector_host`, wi
 ```bash
 ./sync_data.sh
 ```
+Dni do `.synced_through` włącznie są pomijane, więc dane przeniesione z Maca do chmury nie zostaną pobrane ponownie. Pełna synchronizacja wszystkiego, co jest jeszcze na serwerze: `SYNC_ALL=1 ./sync_data.sh`.

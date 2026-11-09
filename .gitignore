@@ -20,3 +20,10 @@ collector_package/data/
 # Logs
 *.log
 *.log.*
+
+# Analyzer exports
+out/
+
+# Secrets
+.env
+.env.*

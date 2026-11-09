@@ -10,8 +10,10 @@ import shutil
 import signal
 import sys
 import time
+import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor
 from collections import deque
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -47,10 +49,50 @@ META_IDLE_POLL_SEC = 3.0
 META_RETRY_MAX_SEC = 300.0
 OKX_INSTRUMENT_NOT_FOUND_WS_CODE = "60018"
 INST_ID_IN_MSG_RE = re.compile(r"instId:\s*([A-Za-z0-9\-]+)")
+CHANNEL_IN_MSG_RE = re.compile(r"channel:\s*([A-Za-z\-]+)")
+CORE_CHANNELS = {"books", "trades", "funding-rate"}
+DEFAULT_WS_URL = "wss://ws.okx.com:443/ws/v5/public"
+OKX_REST_BASE = "https://www.okx.com"
+HTTP_HEADERS = {"User-Agent": "Mozilla/5.0 OKX-Quant-Collector/4.0"}
+ATOM_NS = "{http://www.w3.org/2005/Atom}"
+SYNC_MARKER_FILENAME = ".synced_through"
+CLOUD_LEDGER_FILENAME = ".cloud_backed_up"
+CLOUD_STATUS_FILENAME = ".cloud_backup_status.json"
+RUBIK_PERIOD_MS = 300_000
 
 NEWS_FEEDS = [
     ("CoinDesk", "https://www.coindesk.com/arc/outboundfeeds/rss/"),
     ("CoinTelegraph", "https://cointelegraph.com/rss"),
+    ("TheBlock", "https://www.theblock.co/rss.xml"),
+    ("Decrypt", "https://decrypt.co/feed"),
+    ("BitcoinMagazine", "https://bitcoinmagazine.com/.rss/full/"),
+    ("CryptoSlate", "https://cryptoslate.com/feed/"),
+    ("TheDefiant", "https://thedefiant.io/api/feed"),
+    ("Blockworks", "https://blockworks.co/feed"),
+    ("FedReserve", "https://www.federalreserve.gov/feeds/press_all.xml"),
+    ("SEC", "https://www.sec.gov/news/pressreleases.rss"),
+]
+
+OKX_ANNOUNCEMENT_TYPES = {
+    "announcements-new-listings": "HIGH",
+    "announcements-delistings": "HIGH",
+    "announcements-trading-updates": "MEDIUM",
+    "announcements-deposit-withdrawal-suspension-resumption": "MEDIUM",
+}
+
+RUBIK_CCY_METRICS = [
+    ("long_short_account_ratio", "/api/v5/rubik/stat/contracts/long-short-account-ratio", {}, ["ratio"]),
+    ("taker_volume", "/api/v5/rubik/stat/taker-volume", {"instType": "CONTRACTS"}, ["sellVol", "buyVol"]),
+    ("open_interest_volume", "/api/v5/rubik/stat/contracts/open-interest-volume", {}, ["oi", "vol"]),
+    ("margin_loan_ratio", "/api/v5/rubik/stat/margin/loan-ratio", {}, ["ratio"]),
+]
+
+RUBIK_INST_METRICS = [
+    ("long_short_account_ratio_contract", "/api/v5/rubik/stat/contracts/long-short-account-ratio-contract", {}, ["ratio"]),
+    ("top_trader_account_ratio", "/api/v5/rubik/stat/contracts/long-short-account-ratio-contract-top-trader", {}, ["ratio"]),
+    ("top_trader_position_ratio", "/api/v5/rubik/stat/contracts/long-short-position-ratio-contract-top-trader", {}, ["ratio"]),
+    ("taker_volume_contract", "/api/v5/rubik/stat/taker-volume-contract", {}, ["sellVol", "buyVol"]),
+    ("open_interest_history", "/api/v5/rubik/stat/contracts/open-interest-history", {"limit": "100"}, ["oi", "oiCcy", "oiUsd"]),
 ]
 
 COIN_ALIASES: Dict[str, List[str]] = {
@@ -73,7 +115,11 @@ COIN_ALIASES: Dict[str, List[str]] = {
 
 BULLISH_WORDS = ["surge", "rally", "bull", "bullish", "inflow", "ath", "all-time high", "jump", "record", "soar", "gain", "approve", "approval"]
 BEARISH_WORDS = ["drop", "crash", "bear", "bearish", "outflow", "hack", "exploit", "sec", "ban", "dump", "fall", "plunge", "slump", "lawsuit", "liquidation"]
-HIGH_IMPACT_WORDS = ["fomc", "fed", "powell", "cpi", "ppi", "rate cut", "rate hike", "hike", "war", "etf", "approval", "tariff", "sec", "nfp", "payrolls"]
+HIGH_IMPACT_WORDS = [
+    "fomc", "fed", "powell", "cpi", "ppi", "rate cut", "rate hike", "hike", "war", "etf", "approval", "tariff", "sec",
+    "nfp", "payrolls", "federal open market committee", "monetary policy", "interest rate", "inflation", "recession",
+    "treasury", "stablecoin", "listing", "delisting", "delist", "hack", "exploit", "bankruptcy", "halt",
+]
 
 
 def _word_pattern(words: List[str]) -> Pattern[str]:
@@ -126,6 +172,39 @@ def _parse_pub_date_ms(raw: str) -> Optional[int]:
     return int(dt.timestamp() * 1000)
 
 
+def _iso_to_rfc822(raw: str) -> str:
+    """Atom feeds use ISO-8601; news rows keep RFC 822 so every source parses the same way downstream."""
+    text = raw.strip()
+    if not text:
+        return ""
+    try:
+        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return text
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return email.utils.format_datetime(dt)
+
+
+def _ms_to_rfc822(ms: int) -> str:
+    return email.utils.format_datetime(datetime.fromtimestamp(ms / 1000.0, tz=timezone.utc))
+
+
+def _http_json(path: str, params: Dict[str, str], timeout: float = 10.0) -> Any:
+    url = f"{OKX_REST_BASE}{path}?{urllib.parse.urlencode(params)}"
+    req = urllib.request.Request(url, headers=HTTP_HEADERS)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        payload = json.loads(resp.read(5_000_000))
+    if str(payload.get("code")) != "0":
+        raise RuntimeError(f"OKX {path} code={payload.get('code')} msg={payload.get('msg')}")
+    return payload.get("data") or []
+
+
+def _index_id_for(swap_inst: str) -> str:
+    parts = swap_inst.split("-")
+    return "-".join(parts[:2]) if len(parts) >= 3 else swap_inst
+
+
 class MultiInstrumentCollector:
     def __init__(
         self,
@@ -136,14 +215,20 @@ class MultiInstrumentCollector:
         orderbook_depth: int = 50,
         flush_interval_sec: float = 60.0,
         buffer_limit_per_stream: int = 5000,
-        ws_url: str = "wss://ws.okx.com:8443/ws/v5/public",
+        ws_url: str = DEFAULT_WS_URL,
         ping_interval_sec: float = 20.0,
         ping_timeout_sec: float = 30.0,
         stall_timeout_sec: float = 90.0,
         snapshot_timeout_sec: float = 30.0,
-        news_interval_sec: float = 180.0,
-        min_free_gb: float = 2.0,
+        news_interval_sec: float = 60.0,
+        min_free_gb: float = 5.0,
+        emergency_free_gb: float = 1.5,
         retention_days: int = 0,
+        deep_interval_sec: float = 5.0,
+        deep_levels: int = 400,
+        rubik_interval_sec: float = 300.0,
+        full_book_interval_sec: float = 60.0,
+        full_book_levels: int = 5000,
     ):
         self.data_dir = data_dir
         self.config_path = config_path
@@ -157,7 +242,17 @@ class MultiInstrumentCollector:
         self.snapshot_timeout_sec = snapshot_timeout_sec
         self.news_interval_sec = news_interval_sec
         self.min_free_gb = min_free_gb
+        self.emergency_free_gb = min(emergency_free_gb, min_free_gb) if min_free_gb > 0 else 0.0
         self.retention_days = retention_days
+        self.deep_interval_ms = int(max(0.0, deep_interval_sec) * 1000)
+        self.deep_levels = max(1, deep_levels)
+        self.rubik_interval_sec = rubik_interval_sec
+        self.full_book_interval_sec = full_book_interval_sec
+        self.full_book_levels = max(1, min(5000, full_book_levels))
+        self.full_book_errors = 0
+        self._last_deep_ts: Dict[str, int] = {}
+        self._rubik_last_ts: Dict[str, int] = {}
+        self.rubik_errors = 0
 
         self.storage = ParquetStorageEngine(data_dir)
         self._stop_event = asyncio.Event()
@@ -189,6 +284,12 @@ class MultiInstrumentCollector:
             "liquidations": [],
             "signals": [],
             "news": [],
+            "depth": [],
+            "open_interest": [],
+            "mark_price": [],
+            "index_price": [],
+            "rubik": [],
+            "book_full": [],
         }
         self.last_flush_ts: Dict[str, float] = {k: now for k in self.buffers}
         self.stream_counts: Dict[str, int] = {k: 0 for k in self.buffers}
@@ -202,14 +303,25 @@ class MultiInstrumentCollector:
         self.subscription_errors: Deque[Dict[str, Any]] = deque(maxlen=20)
         self.disk_free_gb: Optional[float] = None
         self.data_dir_size_gb: Optional[float] = None
+        self.synced_through: Optional[str] = None
+        self.unsynced_gb: Optional[float] = None
+        self.unprotected_gb: Optional[float] = None
+        self.cloud_backed_days = 0
+        self.cloud_backed_through: Optional[str] = None
+        self.cloud_backup_status: Optional[Dict[str, Any]] = None
+        self.last_full_day_gb: Optional[float] = None
+        self.est_days_until_full: Optional[float] = None
+        self.lost_unsynced_partitions: Deque[str] = deque(maxlen=50)
         self.removed_partitions: Deque[str] = deque(maxlen=50)
         self.status_file = self.data_dir / ".collector_status.json"
 
         self._news_state_file = self.data_dir / ".news_seen.json"
-        self._seen_news: Deque[str] = deque(maxlen=3000)
+        self._seen_news: Deque[str] = deque(maxlen=10000)
         self._seen_news_set: Set[str] = set()
         self._coin_patterns: Dict[str, Pattern[str]] = {}
         self._load_news_state()
+        self._rubik_state_file = self.data_dir / ".rubik_seen.json"
+        self._load_rubik_state()
 
     def _spawn(self, coro: Awaitable[Any]) -> asyncio.Task:
         task = asyncio.ensure_future(coro)
@@ -246,6 +358,7 @@ class MultiInstrumentCollector:
         self._resync_failures.pop(inst, None)
         self._last_resync_at.pop(inst, None)
         self._disabled.pop(inst, None)
+        self._last_deep_ts.pop(inst, None)
 
     def _flush_stream(self, stream_key: str) -> None:
         buf = self.buffers[stream_key]
@@ -274,7 +387,12 @@ class MultiInstrumentCollector:
             {"channel": "trades", "instId": inst},
         ]
         if kind == "SWAP":
-            args.append({"channel": "funding-rate", "instId": inst})
+            args += [
+                {"channel": "funding-rate", "instId": inst},
+                {"channel": "open-interest", "instId": inst},
+                {"channel": "mark-price", "instId": inst},
+                {"channel": "index-tickers", "instId": _index_id_for(inst)},
+            ]
         return args
 
     @staticmethod
@@ -389,9 +507,69 @@ class MultiInstrumentCollector:
             if record is not None:
                 self.buffers["orderbook"].append(record)
                 self.buffers["signals"].append(feat.on_orderbook(record))
+                if self.deep_interval_ms and local_ts - self._last_deep_ts.get(inst_id, 0) >= self.deep_interval_ms:
+                    deep = state.depth_snapshot(self.deep_levels, record["ts"], local_ts)
+                    if deep is not None:
+                        self._last_deep_ts[inst_id] = local_ts
+                        self.buffers["depth"].append(deep)
 
         self._check_and_flush("orderbook")
         self._check_and_flush("signals")
+        self._check_and_flush("depth")
+
+    def add_open_interest(self, payload: Dict[str, Any]) -> None:
+        arg_inst_id = _safe_str((payload.get("arg") or {}).get("instId", ""))
+        local_ts = int(time.time() * 1000)
+        buf = self.buffers["open_interest"]
+        for entry in payload.get("data", []):
+            inst_id = _safe_str(entry.get("instId", arg_inst_id))
+            if inst_id not in self.all_instruments:
+                continue
+            buf.append({
+                "instId": inst_id,
+                "instType": _safe_str(entry.get("instType", "SWAP")),
+                "oi": _safe_float(entry.get("oi")),
+                "oiCcy": _safe_float(entry.get("oiCcy")),
+                "oiUsd": _safe_float(entry.get("oiUsd")),
+                "ts": _safe_int(entry.get("ts"), 0),
+                "local_ts": local_ts,
+            })
+        self._check_and_flush("open_interest")
+
+    def add_mark_price(self, payload: Dict[str, Any]) -> None:
+        arg_inst_id = _safe_str((payload.get("arg") or {}).get("instId", ""))
+        local_ts = int(time.time() * 1000)
+        buf = self.buffers["mark_price"]
+        for entry in payload.get("data", []):
+            inst_id = _safe_str(entry.get("instId", arg_inst_id))
+            if inst_id not in self.all_instruments:
+                continue
+            buf.append({
+                "instId": inst_id,
+                "instType": _safe_str(entry.get("instType", "SWAP")),
+                "markPx": _safe_float(entry.get("markPx")),
+                "ts": _safe_int(entry.get("ts"), 0),
+                "local_ts": local_ts,
+            })
+        self._check_and_flush("mark_price")
+
+    def add_index_price(self, payload: Dict[str, Any]) -> None:
+        arg_inst_id = _safe_str((payload.get("arg") or {}).get("instId", ""))
+        local_ts = int(time.time() * 1000)
+        buf = self.buffers["index_price"]
+        for entry in payload.get("data", []):
+            buf.append({
+                "instId": _safe_str(entry.get("instId", arg_inst_id)),
+                "idxPx": _safe_float(entry.get("idxPx")),
+                "open24h": _safe_float(entry.get("open24h")),
+                "high24h": _safe_float(entry.get("high24h")),
+                "low24h": _safe_float(entry.get("low24h")),
+                "sodUtc0": _safe_float(entry.get("sodUtc0")),
+                "sodUtc8": _safe_float(entry.get("sodUtc8")),
+                "ts": _safe_int(entry.get("ts"), 0),
+                "local_ts": local_ts,
+            })
+        self._check_and_flush("index_price")
 
     def add_trades(self, payload: Dict[str, Any]) -> None:
         arg_inst_id = _safe_str((payload.get("arg") or {}).get("instId", ""))
@@ -565,26 +743,67 @@ class MultiInstrumentCollector:
         }
 
     @staticmethod
-    def _fetch_news_sync() -> List[Dict[str, str]]:
+    def _fetch_feed(src_name: str, url: str) -> List[Dict[str, str]]:
+        req = urllib.request.Request(url, headers=HTTP_HEADERS)
+        with urllib.request.urlopen(req, timeout=10.0) as resp:
+            xml_bytes = resp.read(5_000_000)
+        root = ET.fromstring(xml_bytes)
         items: List[Dict[str, str]] = []
-        for src_name, url in NEWS_FEEDS:
-            try:
-                req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 OKX-Quant-Collector/3.0"})
-                with urllib.request.urlopen(req, timeout=8.0) as resp:
-                    xml_bytes = resp.read(5_000_000)
-                root = ET.fromstring(xml_bytes)
-                for item in root.findall(".//item")[:30]:
-                    title = (item.findtext("title") or "").strip()
-                    if not title:
-                        continue
-                    items.append({
-                        "source": src_name,
-                        "title": title,
-                        "link": (item.findtext("link") or "").strip(),
-                        "pub_date": (item.findtext("pubDate") or "").strip(),
-                    })
-            except Exception as exc:
-                logger.warning(f"RSS fetch {src_name} failed: {exc}")
+        for item in root.findall(".//item")[:40]:
+            title = (item.findtext("title") or "").strip()
+            if title:
+                items.append({
+                    "source": src_name,
+                    "title": title,
+                    "link": (item.findtext("link") or "").strip(),
+                    "pub_date": (item.findtext("pubDate") or "").strip(),
+                })
+        for entry in root.findall(f".//{ATOM_NS}entry")[:40]:
+            title = (entry.findtext(f"{ATOM_NS}title") or "").strip()
+            if not title:
+                continue
+            link_el = entry.find(f"{ATOM_NS}link[@rel='alternate']")
+            if link_el is None:
+                link_el = entry.find(f"{ATOM_NS}link")
+            raw_date = entry.findtext(f"{ATOM_NS}published") or entry.findtext(f"{ATOM_NS}updated") or ""
+            items.append({
+                "source": src_name,
+                "title": title,
+                "link": (link_el.get("href", "") if link_el is not None else "").strip(),
+                "pub_date": _iso_to_rfc822(raw_date),
+            })
+        return items
+
+    @staticmethod
+    def _fetch_announcements(ann_type: str) -> List[Dict[str, str]]:
+        items: List[Dict[str, str]] = []
+        for page in _http_json("/api/v5/support/announcements", {"annType": ann_type}):
+            for detail in page.get("details") or []:
+                title = _safe_str(detail.get("title")).strip()
+                if not title:
+                    continue
+                p_time = _safe_int(detail.get("pTime"), 0)
+                items.append({
+                    "source": f"OKX:{ann_type.replace('announcements-', '')}",
+                    "title": title,
+                    "link": _safe_str(detail.get("url")).strip(),
+                    "pub_date": _ms_to_rfc822(p_time) if p_time else "",
+                    "impact": OKX_ANNOUNCEMENT_TYPES.get(ann_type, "MEDIUM"),
+                })
+        return items
+
+    @classmethod
+    def _fetch_news_sync(cls) -> List[Dict[str, str]]:
+        jobs = [(name, cls._fetch_feed, (name, url)) for name, url in NEWS_FEEDS]
+        jobs += [(f"OKX:{t}", cls._fetch_announcements, (t,)) for t in OKX_ANNOUNCEMENT_TYPES]
+        items: List[Dict[str, str]] = []
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            futures = [(name, pool.submit(fn, *args)) for name, fn, args in jobs]
+            for name, fut in futures:
+                try:
+                    items.extend(fut.result(timeout=30.0))
+                except Exception as exc:
+                    logger.warning(f"News fetch {name} failed: {exc}")
         return items
 
     async def _fetch_news(self) -> None:
@@ -596,7 +815,10 @@ class MultiInstrumentCollector:
             if key in self._seen_news_set:
                 continue
             self._remember_news(key)
-            new_items.append(self._classify_news(item["source"], item["title"], item["link"], item["pub_date"], local_ts))
+            row = self._classify_news(item["source"], item["title"], item["link"], item["pub_date"], local_ts)
+            if item.get("impact") == "HIGH":
+                row["impact"] = "HIGH"
+            new_items.append(row)
 
         if new_items:
             self.buffers["news"].extend(new_items)
@@ -611,6 +833,133 @@ class MultiInstrumentCollector:
             except Exception as exc:
                 logger.warning(f"News loop error: {exc}")
             await self._sleep_or_stop(self.news_interval_sec)
+
+    def _load_rubik_state(self) -> None:
+        try:
+            with open(self._rubik_state_file, "r", encoding="utf-8") as f:
+                self._rubik_last_ts = {str(k): int(v) for k, v in json.load(f).items()}
+        except FileNotFoundError:
+            pass
+        except Exception as exc:
+            logger.warning(f"Rubik dedupe state unreadable ({exc}). Starting fresh.")
+
+    def _save_rubik_state(self) -> None:
+        try:
+            tmp = self._rubik_state_file.with_name(f"{self._rubik_state_file.name}.tmp")
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(self._rubik_last_ts, f)
+            os.replace(tmp, self._rubik_state_file)
+        except Exception as exc:
+            logger.debug(f"Rubik state write notice: {exc}")
+
+    def _rubik_jobs(self) -> List[Dict[str, Any]]:
+        jobs: List[Dict[str, Any]] = []
+        coins = sorted({base_ccy(i) for i in self.all_instruments})
+        for ccy in coins:
+            for metric, path, extra, fields in RUBIK_CCY_METRICS:
+                params = {"ccy": ccy, "period": "5m", **extra}
+                jobs.append({"metric": metric, "path": path, "params": params, "fields": fields, "ccy": ccy, "instId": ""})
+        for inst in sorted(self.swap_instruments):
+            for metric, path, extra, fields in RUBIK_INST_METRICS:
+                params = {"instId": inst, "period": "5m", **extra}
+                jobs.append({"metric": metric, "path": path, "params": params, "fields": fields, "ccy": base_ccy(inst), "instId": inst})
+        return jobs
+
+    def _poll_rubik_sync(self) -> List[Dict[str, Any]]:
+        rows: List[Dict[str, Any]] = []
+        for job in self._rubik_jobs():
+            if self._stop_event.is_set():
+                break
+            key = f"{job['metric']}|{job['ccy']}|{job['instId']}"
+            try:
+                data = _http_json(job["path"], job["params"])
+            except Exception as exc:
+                self.rubik_errors += 1
+                logger.warning(f"Rubik {key} failed: {exc}")
+                time.sleep(0.5)
+                continue
+            local_ts = int(time.time() * 1000)
+            last_ts = self._rubik_last_ts.get(key, 0)
+            newest = last_ts
+            for point in data:
+                if not isinstance(point, list) or len(point) < 2:
+                    continue
+                ts = _safe_int(point[0], 0)
+                if ts <= last_ts or ts + RUBIK_PERIOD_MS > local_ts:
+                    continue
+                newest = max(newest, ts)
+                for field, raw in zip(job["fields"], point[1:]):
+                    rows.append({
+                        "metric": job["metric"],
+                        "ccy": job["ccy"],
+                        "instId": job["instId"],
+                        "period": job["params"]["period"],
+                        "ts": ts,
+                        "field": field,
+                        "value": _safe_float(raw, math.nan),
+                        "local_ts": local_ts,
+                    })
+            self._rubik_last_ts[key] = newest
+            time.sleep(0.5)
+        return rows
+
+    async def _rubik_loop(self) -> None:
+        if self.rubik_interval_sec <= 0:
+            return
+        while not self._stop_event.is_set():
+            try:
+                rows = await asyncio.to_thread(self._poll_rubik_sync)
+                if rows:
+                    self.buffers["rubik"].extend(rows)
+                    self._check_and_flush("rubik")
+                    self._save_rubik_state()
+                    logger.info(f"[RUBIK] {len(rows)} new datapoints")
+            except Exception as exc:
+                logger.warning(f"Rubik loop error: {exc}")
+            await self._sleep_or_stop(self.rubik_interval_sec)
+
+    def _fetch_full_book_sync(self, inst: str) -> Optional[Dict[str, Any]]:
+        data = _http_json("/api/v5/market/books-full", {"instId": inst, "sz": str(self.full_book_levels)})
+        if not data:
+            return None
+        book = data[0]
+        bids = [[_safe_str(x) for x in lvl] for lvl in book.get("bids") or []]
+        asks = [[_safe_str(x) for x in lvl] for lvl in book.get("asks") or []]
+        if not bids or not asks:
+            return None
+        best_bid, best_ask = _safe_float(bids[0][0]), _safe_float(asks[0][0])
+        return {
+            "instId": inst,
+            "ts": _safe_int(book.get("ts"), 0),
+            "local_ts": int(time.time() * 1000),
+            "seqId": 0,
+            "bestBid": best_bid,
+            "bestAsk": best_ask,
+            "midPrice": 0.5 * (best_bid + best_ask),
+            "bidLevels": len(bids),
+            "askLevels": len(asks),
+            "bids": bids,
+            "asks": asks,
+        }
+
+    async def _full_book_loop(self) -> None:
+        if self.full_book_interval_sec <= 0:
+            return
+        while not self._stop_event.is_set():
+            cycle_start = time.monotonic()
+            for inst in sorted(self.all_instruments):
+                if self._stop_event.is_set() or inst in self._disabled:
+                    continue
+                try:
+                    record = await asyncio.to_thread(self._fetch_full_book_sync, inst)
+                    if record is not None:
+                        self.buffers["book_full"].append(record)
+                except Exception as exc:
+                    self.full_book_errors += 1
+                    logger.warning(f"Full book {inst} failed: {exc}")
+                await self._sleep_or_stop(0.6)
+            self._check_and_flush("book_full")
+            await self._sleep_or_stop(self.full_book_interval_sec - (time.monotonic() - cycle_start))
 
     async def _heartbeat_loop(self, ws: Any) -> None:
         try:
@@ -754,9 +1103,9 @@ class MultiInstrumentCollector:
                     result.setdefault(date_dir.name.split("=", 1)[1], []).append(date_dir)
         return result
 
-    def _dir_size_bytes(self) -> int:
+    def _dir_size_bytes(self, root_dir: Optional[Path] = None) -> int:
         total = 0
-        for root, _, files in os.walk(self.data_dir):
+        for root, _, files in os.walk(root_dir or self.data_dir):
             for name in files:
                 try:
                     total += os.path.getsize(os.path.join(root, name))
@@ -764,45 +1113,123 @@ class MultiInstrumentCollector:
                     pass
         return total
 
-    def _disk_guard_sync(self) -> List[str]:
-        removed: List[str] = []
+    def _read_sync_marker(self) -> Optional[str]:
+        """Last UTC date fully copied to the Mac, written by sync_data.sh after a successful rsync."""
+        try:
+            value = (self.data_dir / SYNC_MARKER_FILENAME).read_text(encoding="utf-8").strip()
+            datetime.strptime(value, "%Y-%m-%d")
+            return value
+        except (OSError, ValueError):
+            return None
+
+    def _read_cloud_ledger(self) -> Set[str]:
+        """UTC dates uploaded and MD5-verified in Google Drive by cloud_backup.sh."""
+        try:
+            lines = (self.data_dir / CLOUD_LEDGER_FILENAME).read_text(encoding="utf-8").split()
+        except OSError:
+            return set()
+        return {line.strip() for line in lines if len(line.strip()) == 10}
+
+    def _read_cloud_status(self) -> Optional[Dict[str, Any]]:
+        try:
+            with open(self.data_dir / CLOUD_STATUS_FILENAME, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            return None
+
+    def _free_gb(self) -> float:
+        return shutil.disk_usage(self.data_dir).free / 1024 ** 3
+
+    def _disk_guard_sync(self) -> List[Dict[str, Any]]:
+        removed: List[Dict[str, Any]] = []
         now_utc = datetime.now(timezone.utc)
         today = now_utc.strftime("%Y-%m-%d")
         partitions = self._date_partitions()
+        synced = self._read_sync_marker()
+        cloud = self._read_cloud_ledger()
+
+        def on_mac(date_str: str) -> bool:
+            return bool(synced and date_str <= synced)
+
+        def is_safe(date_str: str) -> bool:
+            return on_mac(date_str) or date_str in cloud
+
+        def drop(date_str: str, reason: str) -> None:
+            for p in partitions.pop(date_str, []):
+                shutil.rmtree(p, ignore_errors=True)
+            removed.append({"date": date_str, "reason": reason, "synced": is_safe(date_str)})
 
         if self.retention_days > 0:
             cutoff = (now_utc - timedelta(days=self.retention_days)).strftime("%Y-%m-%d")
             for date_str in sorted(partitions):
-                if date_str < cutoff:
-                    for p in partitions[date_str]:
-                        shutil.rmtree(p, ignore_errors=True)
-                    removed.append(date_str)
+                if date_str < cutoff and is_safe(date_str):
+                    drop(date_str, "retention")
 
-        free_gb = shutil.disk_usage(self.data_dir).free / 1024 ** 3
+        free_gb = self._free_gb()
         if self.min_free_gb > 0 and free_gb < self.min_free_gb:
             for date_str in sorted(partitions):
-                if date_str >= today or date_str in removed:
-                    continue
-                for p in partitions[date_str]:
-                    shutil.rmtree(p, ignore_errors=True)
-                removed.append(date_str)
-                free_gb = shutil.disk_usage(self.data_dir).free / 1024 ** 3
                 if free_gb >= self.min_free_gb:
                     break
+                if date_str < today and is_safe(date_str):
+                    drop(date_str, "low_disk_backed_up")
+                    free_gb = self._free_gb()
 
+        if self.emergency_free_gb > 0 and free_gb < self.emergency_free_gb:
+            for date_str in sorted(partitions):
+                if free_gb >= self.emergency_free_gb:
+                    break
+                if date_str < today:
+                    drop(date_str, "emergency_unsynced")
+                    free_gb = self._free_gb()
+
+        day_sizes = {d: sum(self._dir_size_bytes(p) for p in paths) for d, paths in partitions.items()}
+        yesterday = (now_utc - timedelta(days=1)).strftime("%Y-%m-%d")
+        full_days = [d for d in sorted(day_sizes) if d < today]
+        reference_day = yesterday if yesterday in day_sizes else (full_days[-1] if full_days else None)
+        day_bytes = day_sizes.get(reference_day, 0) if reference_day else 0
+        usable_gb = free_gb - self.emergency_free_gb
+
+        self.synced_through = synced
+        self.unsynced_gb = round(sum(v for d, v in day_sizes.items() if not on_mac(d)) / 1024 ** 3, 3)
+        self.unprotected_gb = round(sum(v for d, v in day_sizes.items() if not is_safe(d)) / 1024 ** 3, 3)
+        self.cloud_backed_days = len(cloud)
+        self.cloud_backed_through = max(cloud) if cloud else None
+        self.cloud_backup_status = self._read_cloud_status()
+        self.last_full_day_gb = round(day_bytes / 1024 ** 3, 3) if day_bytes else None
+        self.est_days_until_full = round(usable_gb / (day_bytes / 1024 ** 3), 1) if day_bytes else None
         self.disk_free_gb = round(free_gb, 2)
-        self.data_dir_size_gb = round(self._dir_size_bytes() / 1024 ** 3, 3)
+        self.data_dir_size_gb = round(sum(day_sizes.values()) / 1024 ** 3, 3)
         return removed
 
     async def _disk_guard_loop(self) -> None:
         while not self._stop_event.is_set():
             try:
                 removed = await asyncio.to_thread(self._disk_guard_sync)
-                for date_str in removed:
-                    self.removed_partitions.append(date_str)
-                    logger.critical(f"[DISK] Removed partition date={date_str} (retention / low disk space).")
-                if self.min_free_gb > 0 and self.disk_free_gb is not None and self.disk_free_gb < self.min_free_gb:
-                    logger.critical(f"[DISK] Only {self.disk_free_gb} GB free. Sync data to your Mac and clean up.")
+                for item in removed:
+                    self.removed_partitions.append(f"{item['date']}:{item['reason']}")
+                    if item["synced"]:
+                        logger.warning(f"[DISK] Removed already-synced partition date={item['date']} ({item['reason']}).")
+                    else:
+                        self.lost_unsynced_partitions.append(item["date"])
+                        logger.critical(
+                            f"[DISK] Removed UNSYNCED partition date={item['date']} ({item['reason']}). "
+                            f"Data for that day is lost unless already copied elsewhere."
+                        )
+                free = self.disk_free_gb
+                if self.min_free_gb > 0 and free is not None and free < self.min_free_gb:
+                    logger.critical(
+                        f"[DISK] Only {free} GB free and nothing backed up left to delete. "
+                        f"Check cloud backup or run ./sync_data.sh (unprotected={self.unprotected_gb} GB)."
+                    )
+                elif (
+                    self.est_days_until_full is not None
+                    and self.est_days_until_full < 5
+                    and (self.unprotected_gb or 0.0) > 1.5 * (self.last_full_day_gb or 0.0)
+                ):
+                    logger.warning(
+                        f"[DISK] ~{self.est_days_until_full} days of space left and {self.unprotected_gb} GB not backed up. "
+                        f"Check /var/log/okx-cloud-backup.log or run ./sync_data.sh."
+                    )
             except Exception as exc:
                 logger.warning(f"Disk guard error: {exc}")
             await self._sleep_or_stop(300.0)
@@ -853,7 +1280,18 @@ class MultiInstrumentCollector:
             "ram_buffer_sizes": {k: len(v) for k, v in self.buffers.items()},
             "disk_free_gb": self.disk_free_gb,
             "data_dir_size_gb": self.data_dir_size_gb,
+            "synced_through": self.synced_through,
+            "unsynced_gb": self.unsynced_gb,
+            "unprotected_gb": self.unprotected_gb,
+            "cloud_backed_days": self.cloud_backed_days,
+            "cloud_backed_through": self.cloud_backed_through,
+            "cloud_backup": self.cloud_backup_status,
+            "last_full_day_gb": self.last_full_day_gb,
+            "est_days_until_full": self.est_days_until_full,
             "removed_partitions": list(self.removed_partitions),
+            "lost_unsynced_partitions": list(self.lost_unsynced_partitions),
+            "rubik_errors": self.rubik_errors,
+            "full_book_errors": self.full_book_errors,
             "subscription_errors": list(self.subscription_errors),
             "last_heartbeat_utc": time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(now_ts)),
         }
@@ -879,7 +1317,9 @@ class MultiInstrumentCollector:
                 logger.info(
                     f"[HEALTH] ws={'UP' if self._ws is not None else 'DOWN'} instruments={len(self.all_instruments)} "
                     f"written_5m={delta} reconnects={self.reconnect_count} resyncs={self.resync_count} "
-                    f"disk_free={self.disk_free_gb}GB data={self.data_dir_size_gb}GB"
+                    f"disk_free={self.disk_free_gb}GB data={self.data_dir_size_gb}GB "
+                    f"unsynced_mac={self.unsynced_gb}GB unprotected={self.unprotected_gb}GB "
+                    f"cloud_through={self.cloud_backed_through} days_left={self.est_days_until_full}"
                 )
                 last_summary, last_counts = now, current
 
@@ -890,8 +1330,12 @@ class MultiInstrumentCollector:
             self.subscription_errors.append(err)
             logger.error(f"OKX WS error: code={msg.get('code')} msg={msg.get('msg')}")
             if str(msg.get("code")) == OKX_INSTRUMENT_NOT_FOUND_WS_CODE:
-                match = INST_ID_IN_MSG_RE.search(_safe_str(msg.get("msg")))
-                if match:
+                text = _safe_str(msg.get("msg"))
+                match = INST_ID_IN_MSG_RE.search(text)
+                channel_match = CHANNEL_IN_MSG_RE.search(text)
+                if channel_match and channel_match.group(1).lower() not in CORE_CHANNELS:
+                    logger.warning(f"Auxiliary channel {channel_match.group(1)} unavailable, instrument stays enabled.")
+                elif match:
                     self._disable_instrument(match.group(1).upper(), f"OKX WS error {OKX_INSTRUMENT_NOT_FOUND_WS_CODE}")
         elif ev in ("subscribe", "unsubscribe"):
             logger.debug(f"{ev}: {msg.get('arg')}")
@@ -929,6 +1373,12 @@ class MultiInstrumentCollector:
                     self.add_funding(msg)
                 elif channel == "liquidation-orders":
                     self.add_liquidations(msg)
+                elif channel == "open-interest":
+                    self.add_open_interest(msg)
+                elif channel == "mark-price":
+                    self.add_mark_price(msg)
+                elif channel == "index-tickers":
+                    self.add_index_price(msg)
             except Exception as exc:
                 self.handler_errors += 1
                 logger.error(f"Handler error on channel={channel}: {exc}", exc_info=self.handler_errors <= 5)
@@ -937,6 +1387,8 @@ class MultiInstrumentCollector:
         self._spawn(self._periodic_flush_loop())
         self._spawn(self._telemetry_loop())
         self._spawn(self._news_loop())
+        self._spawn(self._rubik_loop())
+        self._spawn(self._full_book_loop())
         self._spawn(self._config_watch_loop())
         self._spawn(self._disk_guard_loop())
         self._spawn(self._meta_loop())
@@ -1012,6 +1464,7 @@ class MultiInstrumentCollector:
             self._flush_stream(k)
         await self.storage.wait_all()
         self._save_news_state()
+        self._save_rubik_state()
         self._write_status_file(status="STOPPED")
         logger.info(f"All streams flushed. Total records written this session: {self.storage.total_flushed}")
 
@@ -1034,10 +1487,16 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--depth", type=int, default=50, help="Orderbook depth levels stored per snapshot")
     parser.add_argument("--flush-interval", type=float, default=60.0, help="Seconds before flushing buffered records to Parquet")
     parser.add_argument("--data-dir", type=Path, default=Path("./data"), help="Output directory for Parquet data")
-    parser.add_argument("--ws-url", type=str, default="wss://ws.okx.com:8443/ws/v5/public", help="OKX public WebSocket URL")
-    parser.add_argument("--news-interval", type=float, default=180.0, help="Seconds between RSS polls")
-    parser.add_argument("--min-free-gb", type=float, default=2.0, help="Delete oldest date partitions when free disk drops below this (0 disables)")
-    parser.add_argument("--retention-days", type=int, default=0, help="Delete partitions older than N days (0 keeps everything)")
+    parser.add_argument("--ws-url", type=str, default=DEFAULT_WS_URL, help="OKX public WebSocket URL")
+    parser.add_argument("--news-interval", type=float, default=60.0, help="Seconds between RSS / OKX announcement polls")
+    parser.add_argument("--min-free-gb", type=float, default=5.0, help="Below this free space delete oldest partitions already synced to the Mac (0 disables)")
+    parser.add_argument("--emergency-free-gb", type=float, default=1.5, help="Below this free space delete oldest partitions even if NOT synced yet")
+    parser.add_argument("--retention-days", type=int, default=0, help="Delete synced partitions older than N days (0 keeps everything)")
+    parser.add_argument("--deep-interval", type=float, default=5.0, help="Seconds between full-depth (up to --deep-levels) book snapshots, 0 disables")
+    parser.add_argument("--deep-levels", type=int, default=400, help="Levels per side stored in full-depth snapshots")
+    parser.add_argument("--rubik-interval", type=float, default=300.0, help="Seconds between OKX Rubik REST polls, 0 disables")
+    parser.add_argument("--full-book-interval", type=float, default=60.0, help="Seconds between REST books-full snapshots of every instrument, 0 disables")
+    parser.add_argument("--full-book-levels", type=int, default=5000, help="Levels per side requested from REST books-full (max 5000)")
     parser.add_argument("--log-level", type=str, default="INFO", help="DEBUG, INFO, WARNING, ERROR")
     return parser.parse_args()
 
@@ -1085,11 +1544,18 @@ async def main() -> None:
             ws_url=args.ws_url,
             news_interval_sec=args.news_interval,
             min_free_gb=args.min_free_gb,
+            emergency_free_gb=args.emergency_free_gb,
             retention_days=args.retention_days,
+            deep_interval_sec=args.deep_interval,
+            deep_levels=args.deep_levels,
+            rubik_interval_sec=args.rubik_interval,
+            full_book_interval_sec=args.full_book_interval,
+            full_book_levels=args.full_book_levels,
         )
         logger.info(
             f"Headless collector started | spot={spot_list} | swaps={swap_list} | dir={data_dir} "
-            f"| flush={args.flush_interval}s | min_free={args.min_free_gb}GB | retention={args.retention_days}d"
+            f"| flush={args.flush_interval}s | deep={args.deep_levels}lv/{args.deep_interval}s "
+            f"| min_free={args.min_free_gb}GB emergency={args.emergency_free_gb}GB | retention={args.retention_days}d"
         )
 
         loop = asyncio.get_running_loop()

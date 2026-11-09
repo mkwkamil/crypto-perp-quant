@@ -38,6 +38,27 @@ class L2OrderBookState:
         self.valid_since = None
         self.last_valid_at = None
 
+    def depth_snapshot(self, levels: int, ts: int, local_ts: int) -> Optional[Dict[str, Any]]:
+        """Full-depth book (up to ``levels`` per side) for low-frequency deep liquidity snapshots."""
+        if not self.is_synced or not self.bids or not self.asks:
+            return None
+        bid_prices = sorted(self.bids.keys(), reverse=True)[:levels]
+        ask_prices = sorted(self.asks.keys())[:levels]
+        best_bid, best_ask = bid_prices[0], ask_prices[0]
+        return {
+            "instId": self.instrument,
+            "ts": ts,
+            "local_ts": local_ts,
+            "seqId": self.last_seq_id,
+            "bestBid": best_bid,
+            "bestAsk": best_ask,
+            "midPrice": 0.5 * (best_bid + best_ask),
+            "bidLevels": len(bid_prices),
+            "askLevels": len(ask_prices),
+            "bids": [self.bids[px] for px in bid_prices],
+            "asks": [self.asks[px] for px in ask_prices],
+        }
+
     def stable_duration(self) -> float:
         """Seconds the book stayed validated since the last snapshot (0 if it never validated)."""
         if self.valid_since is None or self.last_valid_at is None:

@@ -1,0 +1,15 @@
+[Unit]
+Description=OKX collector data backup to Google Drive (completed UTC days)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=/root/okx-collector
+ExecStart=/root/okx-collector/cloud_backup.sh run
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=6h
+StandardOutput=append:/var/log/okx-cloud-backup.log
+StandardError=append:/var/log/okx-cloud-backup.log

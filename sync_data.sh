@@ -25,6 +25,9 @@ else
 fi
 
 REMOTE_PATH="${2:-/root/okx-collector/data/}"
+REMOTE_DIR="${REMOTE_PATH%/}"
+SYNC_MARKER=".synced_through"
+SYNCED_THROUGH_NEW="$(python3 -c "from datetime import datetime, timedelta, timezone; print((datetime.now(timezone.utc) - timedelta(days=1, minutes=10)).strftime('%Y-%m-%d'))")"
 
 echo "================================================================="
 echo "SYNCHRONIZACJA DANYCH RYNKOWYCH OKX"
@@ -34,7 +37,25 @@ echo "================================================================="
 
 mkdir -p "${LOCAL_PATH}"
 
+SKIP_ARGS=()
+if [ "${SYNC_ALL:-0}" != "1" ]; then
+    REMOTE_INFO="$(ssh "root@${SERVER_IP}" "cat '${REMOTE_DIR}/${SYNC_MARKER}' 2>/dev/null; echo '---'; ls -d '${REMOTE_DIR}'/stream=*/date=* 2>/dev/null | sed 's#.*/date=##' | sort -u" || true)"
+    SYNCED_THROUGH_OLD="$(printf '%s\n' "${REMOTE_INFO}" | sed -n '1{/^---$/d;p;}' | tr -d '[:space:]')"
+    if [ -n "${SYNCED_THROUGH_OLD}" ]; then
+        SKIPPED=0
+        while IFS= read -r day; do
+            if [ -n "${day}" ] && [[ ! "${day}" > "${SYNCED_THROUGH_OLD}" ]]; then
+                SKIP_ARGS+=("--exclude=date=${day}/")
+                SKIPPED=$((SKIPPED + 1))
+            fi
+        done < <(printf '%s\n' "${REMOTE_INFO}" | sed '1,/^---$/d')
+        echo "Pomijam ${SKIPPED} dni już zsynchronizowanych wcześniej (do ${SYNCED_THROUGH_OLD} włącznie)."
+        echo "Pełna synchronizacja: SYNC_ALL=1 ./sync_data.sh"
+    fi
+fi
+
 rsync -avz --progress \
+    "${SKIP_ARGS[@]}" \
     --include="instruments.json" \
     --include=".collector_status.json" \
     --include="stream=*/" \
@@ -42,6 +63,12 @@ rsync -avz --progress \
     --include="*.parquet" \
     --exclude="*" \
     "root@${SERVER_IP}:${REMOTE_PATH}" "${LOCAL_PATH}"
+
+if ssh "root@${SERVER_IP}" "printf '%s\n' '${SYNCED_THROUGH_NEW}' > '${REMOTE_DIR}/${SYNC_MARKER}.tmp' && mv '${REMOTE_DIR}/${SYNC_MARKER}.tmp' '${REMOTE_DIR}/${SYNC_MARKER}'"; then
+    echo "Serwer oznaczony: dane do ${SYNCED_THROUGH_NEW} (UTC) są bezpieczne na Macu i mogą zostać usunięte z serwera, gdy zabraknie miejsca."
+else
+    echo "UWAGA: nie udało się zapisać znacznika ${SYNC_MARKER} na serwerze. Kolektor nie zwolni miejsca automatycznie."
+fi
 
 echo ""
 echo "================================================================="
@@ -59,7 +86,21 @@ try:
     print(f\"Czas działania:    {d.get('uptime_human')} ({d.get('uptime_sec')}s)\")
     print(f\"WebSocket:         {'POŁĄCZONY' if d.get('ws_connected') else 'ROZŁĄCZONY'}\")
     print(f\"Śledzone pary:     {len(d.get('spot_instruments', [])) + len(d.get('swap_instruments', []))} (Spot: {d.get('spot_instruments')} | Swaps: {d.get('swap_instruments')})\")
-    print(f\"Wolne na dysku:    {d.get('disk_free_gb')} GB\")
+    print(f\"Wolne na dysku:    {d.get('disk_free_gb')} GB (dane na serwerze: {d.get('data_dir_size_gb')} GB)\")
+    print(f\"Przyrost dzienny:  {d.get('last_full_day_gb')} GB/dzień | miejsca na ok. {d.get('est_days_until_full')} dni\")
+    print(f\"Niezsynchr. dane:  {d.get('unsynced_gb')} GB (znacznik synchronizacji: {d.get('synced_through')})\")
+    cb = d.get('cloud_backup') or {}
+    print(f\"Google Drive:      {cb.get('state', 'NIESKONFIGUROWANY')} | dni w chmurze: {d.get('cloud_backed_days')} (do {d.get('cloud_backed_through')}) | ostatnio: {cb.get('last_run_utc')}\")
+    print(f\"Bez żadnej kopii:  {d.get('unprotected_gb')} GB\")
+    due = cb.get('reauth_due_in_days')
+    if cb.get('state') == 'TOKEN_EXPIRED' or (due is not None and due <= 0):
+        print('!!! LOGOWANIE GOOGLE WYGASŁO - backup do chmury stoi. Uruchom: ./setup_cloud_backup.sh')
+    elif due is not None and due <= 2:
+        print(f'!!! Za {due} dni wygaśnie logowanie Google - odnów teraz: ./setup_cloud_backup.sh')
+    elif due is not None:
+        print(f'Logowanie Google:  ważne jeszcze ok. {due} dni')
+    if d.get('lost_unsynced_partitions'):
+        print(f\"!!! UTRACONE dni (brak miejsca przed synchronizacją): {d.get('lost_unsynced_partitions')}\")
     print(f\"Zapisane rekordy:  {d.get('flushed_records')}\")
 except Exception as e:
     print('Nie można przetworzyć statusu:', e)
@@ -74,6 +115,8 @@ if [ -d "${LOCAL_PATH}" ]; then
 fi
 
 echo "================================================================="
-echo "Możesz teraz uruchomić analizy lub dashboard na Macu:"
-echo "  python3 -m src.dashboard_server"
+echo "Możesz teraz uruchomić analizy na Macu:"
+echo "  ./.venv/bin/python -m analyzer coverage"
+echo "  ./.venv/bin/python -m analyzer news --anchor pub"
+echo "  ./.venv/bin/python -m analyzer depth --inst BTC-USDT-SWAP --start 6h"
 echo "================================================================="

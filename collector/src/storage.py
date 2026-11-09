@@ -208,6 +208,76 @@ PYARROW_SCHEMAS: Dict[str, pa.Schema] = {
             ]
         )
     ),
+    "depth": _with_utf8_metadata(
+        pa.schema(
+            [
+                pa.field("instId", pa.string(), nullable=False),
+                pa.field("ts", pa.int64(), nullable=False),
+                pa.field("local_ts", pa.int64(), nullable=False),
+                pa.field("seqId", pa.int64(), nullable=False),
+                pa.field("bestBid", pa.float64(), nullable=False),
+                pa.field("bestAsk", pa.float64(), nullable=False),
+                pa.field("midPrice", pa.float64(), nullable=False),
+                pa.field("bidLevels", pa.int64(), nullable=False),
+                pa.field("askLevels", pa.int64(), nullable=False),
+                pa.field("bids", pa.list_(pa.list_(pa.string())), nullable=False),
+                pa.field("asks", pa.list_(pa.list_(pa.string())), nullable=False),
+            ]
+        )
+    ),
+    "open_interest": _with_utf8_metadata(
+        pa.schema(
+            [
+                pa.field("instId", pa.string(), nullable=False),
+                pa.field("instType", pa.string(), nullable=False),
+                pa.field("oi", pa.float64(), nullable=False),
+                pa.field("oiCcy", pa.float64(), nullable=False),
+                pa.field("oiUsd", pa.float64(), nullable=False),
+                pa.field("ts", pa.int64(), nullable=False),
+                pa.field("local_ts", pa.int64(), nullable=False),
+            ]
+        )
+    ),
+    "mark_price": _with_utf8_metadata(
+        pa.schema(
+            [
+                pa.field("instId", pa.string(), nullable=False),
+                pa.field("instType", pa.string(), nullable=False),
+                pa.field("markPx", pa.float64(), nullable=False),
+                pa.field("ts", pa.int64(), nullable=False),
+                pa.field("local_ts", pa.int64(), nullable=False),
+            ]
+        )
+    ),
+    "index_price": _with_utf8_metadata(
+        pa.schema(
+            [
+                pa.field("instId", pa.string(), nullable=False),
+                pa.field("idxPx", pa.float64(), nullable=False),
+                pa.field("open24h", pa.float64(), nullable=False),
+                pa.field("high24h", pa.float64(), nullable=False),
+                pa.field("low24h", pa.float64(), nullable=False),
+                pa.field("sodUtc0", pa.float64(), nullable=False),
+                pa.field("sodUtc8", pa.float64(), nullable=False),
+                pa.field("ts", pa.int64(), nullable=False),
+                pa.field("local_ts", pa.int64(), nullable=False),
+            ]
+        )
+    ),
+    "rubik": _with_utf8_metadata(
+        pa.schema(
+            [
+                pa.field("metric", pa.string(), nullable=False),
+                pa.field("ccy", pa.string(), nullable=False),
+                pa.field("instId", pa.string(), nullable=False),
+                pa.field("period", pa.string(), nullable=False),
+                pa.field("ts", pa.int64(), nullable=False),
+                pa.field("field", pa.string(), nullable=False),
+                pa.field("value", pa.float64(), nullable=False),
+                pa.field("local_ts", pa.int64(), nullable=False),
+            ]
+        )
+    ),
 }
 
 POLARS_SCHEMAS: Dict[str, pl.Schema] = {
@@ -343,7 +413,71 @@ POLARS_SCHEMAS: Dict[str, pl.Schema] = {
             "link": pl.String,
         }
     ),
+    "depth": pl.Schema(
+        {
+            "instId": pl.String,
+            "ts": pl.Int64,
+            "local_ts": pl.Int64,
+            "seqId": pl.Int64,
+            "bestBid": pl.Float64,
+            "bestAsk": pl.Float64,
+            "midPrice": pl.Float64,
+            "bidLevels": pl.Int64,
+            "askLevels": pl.Int64,
+            "bids": pl.List(pl.List(pl.String)),
+            "asks": pl.List(pl.List(pl.String)),
+        }
+    ),
+    "open_interest": pl.Schema(
+        {
+            "instId": pl.String,
+            "instType": pl.String,
+            "oi": pl.Float64,
+            "oiCcy": pl.Float64,
+            "oiUsd": pl.Float64,
+            "ts": pl.Int64,
+            "local_ts": pl.Int64,
+        }
+    ),
+    "mark_price": pl.Schema(
+        {
+            "instId": pl.String,
+            "instType": pl.String,
+            "markPx": pl.Float64,
+            "ts": pl.Int64,
+            "local_ts": pl.Int64,
+        }
+    ),
+    "index_price": pl.Schema(
+        {
+            "instId": pl.String,
+            "idxPx": pl.Float64,
+            "open24h": pl.Float64,
+            "high24h": pl.Float64,
+            "low24h": pl.Float64,
+            "sodUtc0": pl.Float64,
+            "sodUtc8": pl.Float64,
+            "ts": pl.Int64,
+            "local_ts": pl.Int64,
+        }
+    ),
+    "rubik": pl.Schema(
+        {
+            "metric": pl.String,
+            "ccy": pl.String,
+            "instId": pl.String,
+            "period": pl.String,
+            "ts": pl.Int64,
+            "field": pl.String,
+            "value": pl.Float64,
+            "local_ts": pl.Int64,
+        }
+    ),
 }
+
+
+PYARROW_SCHEMAS["book_full"] = PYARROW_SCHEMAS["depth"]
+POLARS_SCHEMAS["book_full"] = POLARS_SCHEMAS["depth"]
 
 
 class ParquetStorageEngine:
