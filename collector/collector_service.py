@@ -64,6 +64,7 @@ CLOUD_AUTH_FILENAME = ".cloud_auth_utc"
 CLOUD_TOKEN_LIFETIME_DAYS = 7.0
 ALERTS_CONFIG_PATH = Path(__file__).resolve().parent / ".alerts.env"
 RUBIK_PERIOD_MS = 300_000
+_NEWS_FAILURE_LOGGED: Dict[str, float] = {}
 
 NEWS_FEEDS = [
     ("CoinDesk", "https://www.coindesk.com/arc/outboundfeeds/rss/"),
@@ -825,8 +826,12 @@ class MultiInstrumentCollector:
             for name, fut in futures:
                 try:
                     items.extend(fut.result(timeout=30.0))
+                    _NEWS_FAILURE_LOGGED.pop(name, None)
                 except Exception as exc:
-                    logger.warning(f"News fetch {name} failed: {exc}")
+                    now = time.monotonic()
+                    if now - _NEWS_FAILURE_LOGGED.get(name, -math.inf) >= 3600.0:
+                        _NEWS_FAILURE_LOGGED[name] = now
+                        logger.warning(f"News fetch {name} failed: {exc} (next report for this source in 1h)")
         return items
 
     async def _fetch_news(self) -> None:

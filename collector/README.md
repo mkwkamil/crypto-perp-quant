@@ -21,7 +21,7 @@ Niezależny pakiet mikroserwisu zbierającego dane rynkowe z giełdy OKX (L2 Ord
 | `x_ticker` | Binance `markPrice@1s`, Bybit `tickers`: mark, index, funding, następny funding | co 1 s | 10 MB |
 | `x_open_interest` | Binance REST co 10 s, Bybit przy każdej zmianie | 10 s / zmiana | 5 MB |
 | `x_liquidations` | Binance `forceOrder` (max 1/s na kontrakt), Bybit `allLiquidation` (wszystkie) | każda likwidacja | <1 MB |
-| `news` | CoinDesk, CoinTelegraph, TheBlock, Decrypt, BitcoinMagazine, CryptoSlate, TheDefiant, Blockworks, Fed, SEC + ogłoszenia OKX (listingi, delistingi, trading updates, wstrzymania wpłat/wypłat) | co 60 s | <1 MB |
+| `news` | CoinDesk, CoinTelegraph, TheBlock, Decrypt, BitcoinMagazine, CryptoSlate, TheDefiant, Blockworks, Fed, SEC + ogłoszenia OKX (listingi, delistingi, trading updates, wstrzymania wpłat/wypłat). CoinDesk blokuje adresy IP Hetznera (403), więc z serwera działa 9 źródeł RSS | co 60 s | <1 MB |
 
 Razem ok. **2,3–2,4 GB/dzień**, czyli ok. **145 GB na 60 dni**. W strumieniach `x_*` kolumna `side` w likwidacjach jest ujednolicona z OKX: `sell` = zlikwidowany long, `buy` = zlikwidowany short (oryginał w `raw_side`). Ilości (`qty`) są w walucie bazowej (dla PEPE/SHIB/BONK w tysiącach, zgodnie z kontraktami `1000PEPEUSDT`). Symbole Binance/Bybit są wyprowadzane automatycznie ze swapów OKX (`BTC-USDT-SWAP` → `BTCUSDT`); wyłączenie: `--external-venues ""`. Poziomy w `orderbook`/`depth` mają format WS `[price, size, "0", orders]`, a w `book_full` format REST `[price, size, orders]`. Rozmiary w swapach są w kontraktach. `rubik` jest w formacie długim: `metric, ccy, instId, period, ts, field, value`.
 
