@@ -33,3 +33,7 @@ class IngestionConfig:
     max_backoff_sec: float = 60.0
     exec_mode: str = "DRY_RUN"
     contracts: int = 1
+
+    def __post_init__(self) -> None:
+        if not self.instrument.endswith("-SWAP") and self.inst_type == "SWAP":
+            object.__setattr__(self, "inst_type", "SPOT")

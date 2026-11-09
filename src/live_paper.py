@@ -39,6 +39,8 @@ class OpenPaperPosition:
     max_hold_ms: int
     unrealized_bps: float = 0.0
     peak_passive_bps: float = 0.0
+    be_locked: bool = False
+    dynamic_sl_px: Optional[float] = None
 
 
 @dataclass(frozen=True)
@@ -74,6 +76,12 @@ class LivePaperExecutionEngine:
         queue_fraction: float = 0.25,
         enable_order_pegging: bool = True,
         enable_dynamic_exit: bool = True,
+        enable_breakeven_lock: bool = True,
+        breakeven_trigger_bps: float = 7.5,
+        breakeven_lock_bps: float = 4.5,
+        enable_early_adverse_cut: bool = True,
+        early_adverse_cut_ms: int = 25000,
+        early_adverse_cut_loss_bps: float = 3.5,
         notional_usd: float = 10000.0,
         enabled: bool = True,
         exec_mode: str = "DRY_RUN",
@@ -90,6 +98,12 @@ class LivePaperExecutionEngine:
         self.queue_fraction = queue_fraction
         self.enable_order_pegging = enable_order_pegging
         self.enable_dynamic_exit = enable_dynamic_exit
+        self.enable_breakeven_lock = enable_breakeven_lock
+        self.breakeven_trigger_bps = breakeven_trigger_bps
+        self.breakeven_lock_bps = breakeven_lock_bps
+        self.enable_early_adverse_cut = enable_early_adverse_cut
+        self.early_adverse_cut_ms = early_adverse_cut_ms
+        self.early_adverse_cut_loss_bps = early_adverse_cut_loss_bps
         self.notional_usd = notional_usd
         self.enabled = enabled
         self.gateway = OKXV5ExecutionGateway(
@@ -124,11 +138,14 @@ class LivePaperExecutionEngine:
         self._last_tick_ts: int = 0
         self._last_bid: float = 0.0
         self._last_ask: float = 0.0
+        self._config_mtime: float = 0.0
+        self._last_config_check_ts: int = 0
 
     def _load_config(self) -> None:
         if not self.config_file.exists():
             return
         try:
+            self._config_mtime = self.config_file.stat().st_mtime
             raw = json.loads(self.config_file.read_text(encoding="utf-8"))
             fam = str(raw.get("family", "Extreme_Book_Pressure"))
             imb_th = float(raw.get("imb_threshold", 0.6))
@@ -137,6 +154,11 @@ class LivePaperExecutionEngine:
             self.sl_bps = float(raw.get("sl_bps", 25.0))
             self.max_hold_ms = int(raw.get("max_hold_ms", 600000))
             self.maker_fee_bps = float(raw.get("maker_fee_bps", self.maker_fee_bps))
+            self.enable_breakeven_lock = bool(raw.get("enable_breakeven_lock", self.enable_breakeven_lock))
+            self.breakeven_trigger_bps = float(raw.get("breakeven_trigger_bps", self.breakeven_trigger_bps))
+            self.breakeven_lock_bps = float(raw.get("breakeven_lock_bps", self.breakeven_lock_bps))
+            self.enable_early_adverse_cut = bool(raw.get("enable_early_adverse_cut", self.enable_early_adverse_cut))
+            self.early_adverse_cut_loss_bps = float(raw.get("early_adverse_cut_loss_bps", self.early_adverse_cut_loss_bps))
             params = StrategyParams(
                 family=fam,
                 imb_threshold=imb_th,
@@ -269,6 +291,18 @@ class LivePaperExecutionEngine:
         self._last_bid = best_bid
         self._last_ask = best_ask
 
+        if (ts - self._last_config_check_ts) > 5000:
+            self._last_config_check_ts = ts
+            if (
+                self.config_file.exists()
+                and self.config_file.stat().st_mtime > self._config_mtime
+            ):
+                self._load_config()
+                logger.info(
+                    f"[LIVE PAPER] Strategy config dynamically reloaded: {self.strategy_name} "
+                    f"| tp={self.tp_bps}bps | sl={self.sl_bps}bps | hold={self.max_hold_ms}ms"
+                )
+
         self._ofi_win.append(ofi_tick)
         self._cvd60_win.append(cvd_60s)
         self._imb10_win.append(imb_10)
@@ -303,6 +337,13 @@ class LivePaperExecutionEngine:
             elif ts >= po.active_after_ts:
                 if po.limit_px is None:
                     target_px = best_bid if po.side == 1 else best_ask
+                    if self.gateway.instrument != self.instrument:
+                        t_resp = self.gateway.get_ticker_sync()
+                        t_data = (t_resp.get("data") or [{}])[0]
+                        if po.side == 1:
+                            target_px = float(t_data.get("bidPx") or best_bid)
+                        else:
+                            target_px = float(t_data.get("askPx") or best_ask)
                     spread_val = max(0.0, best_ask - best_bid)
                     lat_val = max(0, int(signal_record.get("latencyMs", 150)))
                     ok, cl_id_or_reason, _ = self.gateway.place_maker_entry_sync(
@@ -324,7 +365,7 @@ class LivePaperExecutionEngine:
                     po.prev_top1_vol = cur_top1
                     logger.info(
                         f"[LIVE PAPER] Maker Limit Placed ({self.gateway.mode}) | clOrdId={po.cl_ord_id} "
-                        f"| strategy={po.strategy} | side={'LONG' if po.side == 1 else 'SHORT'} "
+                        f"| inst={self.gateway.instrument} | strategy={po.strategy} | side={'LONG' if po.side == 1 else 'SHORT'} "
                         f"| limit_px={po.limit_px:.2f} | queue_ahead={po.queue_ahead_sz:.2f}"
                     )
                 else:
@@ -391,6 +432,36 @@ class LivePaperExecutionEngine:
 
             hold_ms = ts - pos.entry_ts
 
+            if (
+                self.enable_breakeven_lock
+                and not pos.be_locked
+                and pos.peak_passive_bps >= self.breakeven_trigger_bps
+            ):
+                pos.be_locked = True
+                pos.dynamic_sl_px = pos.entry_px * (
+                    1.0 + pos.side * (self.breakeven_lock_bps / 10000.0)
+                )
+
+            effective_sl_px = (
+                pos.dynamic_sl_px if pos.dynamic_sl_px is not None else pos.sl_px
+            )
+
+            if pos.be_locked:
+                if pos.side == 1 and best_bid <= effective_sl_px:
+                    return self._close_position(
+                        exit_ts=ts,
+                        exit_px=effective_sl_px,
+                        exit_reason="BREAKEVEN_LOCK",
+                        is_taker_exit=False,
+                    )
+                if pos.side == -1 and best_ask >= effective_sl_px:
+                    return self._close_position(
+                        exit_ts=ts,
+                        exit_px=effective_sl_px,
+                        exit_reason="BREAKEVEN_LOCK",
+                        is_taker_exit=False,
+                    )
+
             if pos.side == 1:
                 if best_bid >= pos.tp_px:
                     return self._close_position(
@@ -399,7 +470,7 @@ class LivePaperExecutionEngine:
                         exit_reason="TAKE_PROFIT",
                         is_taker_exit=False,
                     )
-                if best_bid <= pos.sl_px:
+                if best_bid <= effective_sl_px:
                     return self._close_position(
                         exit_ts=ts,
                         exit_px=best_bid,
@@ -414,7 +485,7 @@ class LivePaperExecutionEngine:
                         exit_reason="TAKE_PROFIT",
                         is_taker_exit=False,
                     )
-                if best_ask >= pos.sl_px:
+                if best_ask >= effective_sl_px:
                     return self._close_position(
                         exit_ts=ts,
                         exit_px=best_ask,
@@ -425,6 +496,33 @@ class LivePaperExecutionEngine:
             if self.enable_dynamic_exit:
                 signed_imb10 = imb10_ema * pos.side
                 signed_imb50 = imb50_ema * pos.side
+
+                if (
+                    self.enable_early_adverse_cut
+                    and hold_ms <= self.early_adverse_cut_ms
+                    and passive_gross_bps <= -self.early_adverse_cut_loss_bps
+                ):
+                    ofi_z_val = ofi_z if "ofi_z" in locals() else (ofi_tick)
+                    if signed_imb10 < -0.45:
+                        return self._close_position(
+                            exit_ts=ts,
+                            exit_px=mark_px,
+                            exit_reason="EARLY_ADVERSE_CUT",
+                            is_taker_exit=True,
+                        )
+
+                if (
+                    pos.peak_passive_bps >= 14.0
+                    and (pos.peak_passive_bps - passive_gross_bps) >= 3.5
+                    and signed_imb10 < -0.20
+                ):
+                    return self._close_position(
+                        exit_ts=ts,
+                        exit_px=passive_px,
+                        exit_reason="TRAILING_RUNNER_TP",
+                        is_taker_exit=False,
+                    )
+
                 trail_act = max(14.0, self.tp_bps * 0.80)
 
                 if (
@@ -482,6 +580,11 @@ class LivePaperExecutionEngine:
             if len(self._mid_ticks) >= 51
             else 0.0
         )
+        px_chg_30s_bps = (
+            ((mid_px - self._mid_ticks[-151]) / mid_px * 10000.0)
+            if len(self._mid_ticks) >= 151
+            else 0.0
+        )
         trend_300s_bps = (
             ((mid_px - self._mid_ticks[0]) / mid_px * 10000.0)
             if len(self._mid_ticks) >= 1501
@@ -497,6 +600,7 @@ class LivePaperExecutionEngine:
             "ofiZScore": ofi_z,
             "cvd60sZScore": cvd_z,
             "priceChange5sBps": px_chg_5s_bps,
+            "priceChange30sBps": px_chg_30s_bps,
             "trend300sBps": trend_300s_bps,
             "liqNet15s": liq_net_15s,
             "liqVol15s": liq_vol_15s,
@@ -535,6 +639,8 @@ class LivePaperExecutionEngine:
             max_hold_ms=self.max_hold_ms,
             unrealized_bps=0.0,
             peak_passive_bps=0.0,
+            be_locked=False,
+            dynamic_sl_px=sl_px,
         )
         logger.info(
             f"[LIVE PAPER] MAKER FILLED -> OPEN {'LONG' if po.side == 1 else 'SHORT'} "
@@ -624,6 +730,7 @@ class LivePaperExecutionEngine:
         return {
             "strategy": self.strategy_name,
             "exec_mode": self.gateway.mode,
+            "instrument": self.gateway.instrument,
             "state": state,
             "unrealized_bps": unrealized,
             "completed_trades": total,

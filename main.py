@@ -1,12 +1,16 @@
 import argparse
 import asyncio
+import atexit
 import logging
+import os
+from pathlib import Path
 import signal
 import sys
-from pathlib import Path
+import time
 
 from src.client import OKXMarketDataClient
 from src.config import IngestionConfig
+from src.lock import CollectorLock
 
 logging.basicConfig(
     level=logging.INFO,
@@ -68,6 +72,27 @@ async def main() -> None:
         exec_mode=args.exec_mode,
         contracts=args.contracts,
     )
+
+    lock_file = config.data_dir / ".collector.lock"
+    lock = CollectorLock(lock_file)
+    meta = {
+        "pid": os.getpid(),
+        "instrument": config.instrument,
+        "exec_mode": config.exec_mode,
+        "start_ts": int(time.time()),
+        "source": "main_cli",
+    }
+    if not lock.acquire(meta):
+        _, info = CollectorLock.get_status(lock_file)
+        existing_pid = info.get("pid", "nieznany")
+        existing_inst = info.get("instrument", "nieznany")
+        logger.error(
+            f"Kolektor L2 jest już aktywny w innym procesie (PID: {existing_pid}, instrument: {existing_inst}). "
+            f"Zatrzymanie drugiego procesu, aby zapobiec duplikacji danych Parquet."
+        )
+        sys.exit(1)
+
+    atexit.register(lock.release)
     client = OKXMarketDataClient(config)
 
     logger.info(
@@ -82,7 +107,10 @@ async def main() -> None:
     for sig in (signal.SIGINT, signal.SIGTERM):
         loop.add_signal_handler(sig, client.stop)
 
-    await client.run()
+    try:
+        await client.run()
+    finally:
+        lock.release()
 
 
 if __name__ == "__main__":

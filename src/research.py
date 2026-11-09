@@ -34,6 +34,7 @@ class MicrostructureResearchEngine:
             "funding",
             "liquidations",
             "paper_trades",
+            "news",
         ):
             lf = self._scan_stream(stream)
             if lf is None:
@@ -73,6 +74,7 @@ class MicrostructureResearchEngine:
 
     def build_synchronized_dataset(
         self,
+        instrument: Optional[str] = None,
         horizons_ms: List[int] = [1000, 5000, 15000, 30000, 60000, 120000, 300000],
         rolling_window_ticks: int = 100,
         max_session_gap_ms: int = 120000,
@@ -81,6 +83,10 @@ class MicrostructureResearchEngine:
         ob_lf = self._scan_stream("orderbook")
         if sig_lf is None or ob_lf is None:
             return pl.DataFrame()
+
+        if instrument:
+            sig_lf = sig_lf.filter(pl.col("instId") == instrument)
+            ob_lf = ob_lf.filter(pl.col("instId") == instrument)
 
         sig_df = sig_lf.sort("ts").collect()
         ob_df = (
@@ -126,6 +132,10 @@ class MicrostructureResearchEngine:
             ("imbalanceTop50", 0.0),
             ("cvdWindow1s", 0.0),
             ("cvdWindow5s", 0.0),
+            ("cvdWindow300s", 0.0),
+            ("cvdWindow900s", 0.0),
+            ("whaleNetDelta300s", 0.0),
+            ("bookPersistenceSec", 0.0),
             ("tradeCount5s", 0),
             ("takerBuyRatio5s", 0.5),
             ("liqNetDelta60s", 0.0),
@@ -138,6 +148,8 @@ class MicrostructureResearchEngine:
 
         trades_lf = self._scan_stream("trades")
         if trades_lf is not None:
+            if instrument:
+                trades_lf = trades_lf.filter(pl.col("instId") == instrument)
             tr_df = (
                 trades_lf.select(["ts", "px", "sz", "side", "count"])
                 .sort("ts")

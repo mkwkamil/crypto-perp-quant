@@ -1,8 +1,8 @@
 {
   "family": "Extreme_Book_Pressure",
-  "imb_threshold": 0.6,
+  "imb_threshold": 0.55,
   "flow_threshold": 1.0,
-  "tp_bps": 18.0,
+  "tp_bps": 15.0,
   "sl_bps": 25.0,
   "max_hold_ms": 600000,
   "maker_fee_bps": 2.0,

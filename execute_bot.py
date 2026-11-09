@@ -1,8 +1,11 @@
 import argparse
 import asyncio
+import atexit
 import logging
+import os
 from pathlib import Path
 import sys
+import time
 
 import polars as pl
 
@@ -15,6 +18,7 @@ from src.execution_okx import (
     RiskLimits,
 )
 from src.live_paper import LivePaperExecutionEngine
+from src.lock import CollectorLock
 from src.research import MicrostructureResearchEngine
 
 logging.basicConfig(
@@ -312,6 +316,26 @@ async def run_live_bot(args: argparse.Namespace) -> None:
         exec_mode=args.mode,
         contracts=args.contracts,
     )
+    lock_file = config.data_dir / ".collector.lock"
+    lock = CollectorLock(lock_file)
+    meta = {
+        "pid": os.getpid(),
+        "instrument": config.instrument,
+        "exec_mode": config.exec_mode,
+        "start_ts": int(time.time()),
+        "source": "execute_bot_cli",
+    }
+    if not lock.acquire(meta):
+        _, info = CollectorLock.get_status(lock_file)
+        existing_pid = info.get("pid", "nieznany")
+        existing_inst = info.get("instrument", "nieznany")
+        logger.error(
+            f"Kolektor/Bot jest już aktywny w innym procesie (PID: {existing_pid}, instrument: {existing_inst}). "
+            f"Zatrzymanie drugiego procesu, aby zapobiec konfliktom zapytań i zleceń."
+        )
+        sys.exit(1)
+
+    atexit.register(lock.release)
     client = OKXMarketDataClient(config)
     client.buffer.live_paper.gateway.risk_guard.limits = RiskLimits(
         max_daily_loss_usd=args.max_daily_loss_usd
@@ -320,7 +344,10 @@ async def run_live_bot(args: argparse.Namespace) -> None:
         f"Starting OKX V5 Execution Bot | mode={args.mode} | instrument={args.instrument} "
         f"| contracts={args.contracts} | max_daily_loss=${args.max_daily_loss_usd}"
     )
-    await client.run()
+    try:
+        await client.run()
+    finally:
+        lock.release()
 
 
 def main() -> None:

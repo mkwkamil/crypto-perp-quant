@@ -15,6 +15,19 @@ import pyarrow.parquet as pq
 logger = logging.getLogger("OKXIngestor.Storage")
 
 
+def _fsync_dir(directory: Path) -> None:
+    try:
+        fd = os.open(str(directory), os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
 def _with_utf8_metadata(schema: pa.Schema) -> pa.Schema:
     columns_meta = []
     for field in schema:
@@ -147,6 +160,10 @@ PYARROW_SCHEMAS: Dict[str, pa.Schema] = {
                 pa.field("cvdWindow1s", pa.float64(), nullable=False),
                 pa.field("cvdWindow5s", pa.float64(), nullable=False),
                 pa.field("cvdWindow60s", pa.float64(), nullable=False),
+                pa.field("cvdWindow300s", pa.float64(), nullable=False),
+                pa.field("cvdWindow900s", pa.float64(), nullable=False),
+                pa.field("whaleNetDelta300s", pa.float64(), nullable=False),
+                pa.field("bookPersistenceSec", pa.float64(), nullable=False),
                 pa.field("tradeCount5s", pa.int64(), nullable=False),
                 pa.field("takerBuyRatio5s", pa.float64(), nullable=False),
                 pa.field("takerBuyRatio60s", pa.float64(), nullable=False),
@@ -173,6 +190,21 @@ PYARROW_SCHEMAS: Dict[str, pa.Schema] = {
                 pa.field("fee_bps", pa.float64(), nullable=False),
                 pa.field("net_bps", pa.float64(), nullable=False),
                 pa.field("net_usd", pa.float64(), nullable=False),
+            ]
+        )
+    ),
+    "news": _with_utf8_metadata(
+        pa.schema(
+            [
+                pa.field("ts", pa.int64(), nullable=False),
+                pa.field("local_ts", pa.int64(), nullable=False),
+                pa.field("source", pa.string(), nullable=False),
+                pa.field("title", pa.string(), nullable=False),
+                pa.field("pub_date", pa.string(), nullable=False),
+                pa.field("sentiment", pa.string(), nullable=False),
+                pa.field("impact", pa.string(), nullable=False),
+                pa.field("related_symbols", pa.string(), nullable=False),
+                pa.field("link", pa.string(), nullable=False),
             ]
         )
     ),
@@ -268,6 +300,10 @@ POLARS_SCHEMAS: Dict[str, pl.Schema] = {
             "cvdWindow1s": pl.Float64,
             "cvdWindow5s": pl.Float64,
             "cvdWindow60s": pl.Float64,
+            "cvdWindow300s": pl.Float64,
+            "cvdWindow900s": pl.Float64,
+            "whaleNetDelta300s": pl.Float64,
+            "bookPersistenceSec": pl.Float64,
             "tradeCount5s": pl.Int64,
             "takerBuyRatio5s": pl.Float64,
             "takerBuyRatio60s": pl.Float64,
@@ -294,22 +330,62 @@ POLARS_SCHEMAS: Dict[str, pl.Schema] = {
             "net_usd": pl.Float64,
         }
     ),
+    "news": pl.Schema(
+        {
+            "ts": pl.Int64,
+            "local_ts": pl.Int64,
+            "source": pl.String,
+            "title": pl.String,
+            "pub_date": pl.String,
+            "sentiment": pl.String,
+            "impact": pl.String,
+            "related_symbols": pl.String,
+            "link": pl.String,
+        }
+    ),
 }
 
 
 class ParquetStorageEngine:
-    def __init__(self, data_dir: Path):
+    """Async Parquet writer with bounded in-flight batches, retries and crash-durable file commits."""
+
+    def __init__(
+        self,
+        data_dir: Path,
+        max_concurrent_writes: int = 2,
+        max_pending_batches: int = 16,
+        write_retries: int = 3,
+    ):
         self.data_dir = data_dir
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self._active_tasks: Set[asyncio.Task] = set()
         self._file_seq = itertools.count(1)
-        self.total_flushed: Dict[str, int] = {
-            "orderbook": 0,
-            "trades": 0,
-            "funding": 0,
-            "liquidations": 0,
-            "signals": 0,
-            "paper_trades": 0,
+        self._write_slots = asyncio.Semaphore(max(1, max_concurrent_writes))
+        self.max_pending_batches = max(1, max_pending_batches)
+        self.write_retries = max(1, write_retries)
+        self.pending_batches = 0
+        self.total_flushed: Dict[str, int] = {k: 0 for k in POLARS_SCHEMAS}
+        self.dropped_records: Dict[str, int] = {k: 0 for k in POLARS_SCHEMAS}
+        self.failed_records: Dict[str, int] = {k: 0 for k in POLARS_SCHEMAS}
+        self.removed_orphans = self.cleanup_orphan_tmp_files()
+
+    def cleanup_orphan_tmp_files(self) -> int:
+        removed = 0
+        for tmp in self.data_dir.glob("stream=*/date=*/.*.parquet.tmp"):
+            try:
+                tmp.unlink()
+                removed += 1
+            except OSError:
+                pass
+        if removed:
+            logger.warning(f"Removed {removed} orphaned temporary Parquet files from an interrupted run.")
+        return removed
+
+    def stats(self) -> Dict[str, Any]:
+        return {
+            "pending_batches": self.pending_batches,
+            "dropped_records": {k: v for k, v in self.dropped_records.items() if v},
+            "failed_records": {k: v for k, v in self.failed_records.items() if v},
         }
 
     def _resolve_partition_path(
@@ -319,7 +395,6 @@ class ParquetStorageEngine:
             timestamp_ms / 1000.0, tz=timezone.utc
         ).strftime("%Y-%m-%d")
         partition_dir = self.data_dir / f"stream={data_type}" / f"date={utc_date}"
-        partition_dir.mkdir(parents=True, exist_ok=True)
         return partition_dir / f"okx_{data_type}_{timestamp_ms}_{seq:06d}.parquet"
 
     @staticmethod
@@ -329,7 +404,22 @@ class ParquetStorageEngine:
         pl_schema = POLARS_SCHEMAS[data_type]
         pa_schema = PYARROW_SCHEMAS[data_type]
 
-        df = pl.DataFrame(records, schema=pl_schema)
+        filtered_records = []
+        for r in records:
+            row = {}
+            for k, dtype in pl_schema.items():
+                if k in r and r[k] is not None:
+                    row[k] = r[k]
+                elif dtype == pl.Float64:
+                    row[k] = 0.0
+                elif dtype == pl.Int64:
+                    row[k] = 0
+                elif dtype == pl.String:
+                    row[k] = ""
+                else:
+                    row[k] = None
+            filtered_records.append(row)
+        df = pl.DataFrame(filtered_records, schema=pl_schema)
         string_cols = [
             col_name
             for col_name, dtype in pl_schema.items()
@@ -339,38 +429,73 @@ class ParquetStorageEngine:
             df = df.with_columns([pl.col(c).cast(pl.Utf8) for c in string_cols])
 
         arrow_table = df.to_arrow().cast(pa_schema)
+        file_path.parent.mkdir(parents=True, exist_ok=True)
         tmp_path = file_path.parent / f".{file_path.name}.tmp"
-        pq.write_table(
-            arrow_table,
-            tmp_path,
-            version="1.0",
-            compression="zstd",
-            use_dictionary=False,
-            store_schema=True,
-        )
-        os.replace(tmp_path, file_path)
+        try:
+            with open(tmp_path, "wb") as f:
+                pq.write_table(
+                    arrow_table,
+                    f,
+                    version="1.0",
+                    compression="zstd",
+                    use_dictionary=False,
+                    store_schema=True,
+                )
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp_path, file_path)
+        except BaseException:
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+            raise
+        _fsync_dir(file_path.parent)
 
     async def _flush_worker(self, data_type: str, batch: List[Dict[str, Any]]) -> None:
-        timestamp_ms = int(time.time() * 1000)
-        seq = next(self._file_seq)
-        file_path = self._resolve_partition_path(data_type, timestamp_ms, seq)
-        rel_path = file_path.relative_to(self.data_dir)
         count = len(batch)
         try:
-            await asyncio.to_thread(self._write_sync, data_type, batch, file_path)
-            self.total_flushed[data_type] = self.total_flushed.get(data_type, 0) + count
-            logger.info(f"Flushed {count} records -> {rel_path}")
-        except Exception as exc:
-            logger.error(f"Failed writing {rel_path}: {exc}", exc_info=True)
+            async with self._write_slots:
+                timestamp_ms = int(time.time() * 1000)
+                file_path = self._resolve_partition_path(data_type, timestamp_ms, next(self._file_seq))
+                rel_path = file_path.relative_to(self.data_dir)
+                for attempt in range(1, self.write_retries + 1):
+                    try:
+                        await asyncio.to_thread(self._write_sync, data_type, batch, file_path)
+                    except Exception as exc:
+                        if attempt >= self.write_retries:
+                            self.failed_records[data_type] = self.failed_records.get(data_type, 0) + count
+                            logger.critical(
+                                f"Giving up on {rel_path} after {attempt} attempts, {count} {data_type} records lost: {exc}",
+                                exc_info=True,
+                            )
+                            return
+                        logger.error(f"Write of {rel_path} failed (attempt {attempt}/{self.write_retries}): {exc}. Retrying...")
+                        await asyncio.sleep(2.0 ** (attempt - 1))
+                        continue
+                    self.total_flushed[data_type] = self.total_flushed.get(data_type, 0) + count
+                    logger.debug(f"Flushed {count} records -> {rel_path}")
+                    return
         finally:
+            self.pending_batches -= 1
             batch.clear()
 
-    def schedule_flush(self, data_type: str, batch: List[Dict[str, Any]]) -> None:
+    def schedule_flush(self, data_type: str, batch: List[Dict[str, Any]]) -> bool:
         if not batch:
-            return
+            return True
+        if self.pending_batches >= self.max_pending_batches:
+            self.dropped_records[data_type] = self.dropped_records.get(data_type, 0) + len(batch)
+            logger.critical(
+                f"Storage backlog full ({self.pending_batches} batches pending). "
+                f"Dropping {len(batch)} {data_type} records to protect RAM."
+            )
+            batch.clear()
+            return False
+        self.pending_batches += 1
         task = asyncio.create_task(self._flush_worker(data_type, batch))
         self._active_tasks.add(task)
         task.add_done_callback(self._active_tasks.discard)
+        return True
 
     async def wait_all(self) -> None:
         if self._active_tasks:

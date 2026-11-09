@@ -15,6 +15,14 @@ class ExecutionConfig:
     queue_fraction: float = 0.25
     enable_order_pegging: bool = True
     enable_dynamic_exit: bool = True
+    enable_breakeven_lock: bool = True
+    breakeven_trigger_bps: float = 7.5
+    breakeven_lock_bps: float = 4.5
+    enable_early_adverse_cut: bool = True
+    early_adverse_cut_ms: int = 25000
+    early_adverse_cut_loss_bps: float = 3.5
+    dynamic_trail_runner_trigger_bps: float = 14.0
+    dynamic_trail_buffer_bps: float = 3.5
     max_fill_wait_ms: int = 10000
     tp_bps: float = 18.0
     sl_bps: float = 25.0
@@ -83,7 +91,23 @@ def _signal_liquidation_cascade(row: Dict[str, float]) -> int:
     return 0
 
 
+def _signal_wick_exhaustion_sniper(row: Dict[str, float]) -> int:
+    px_chg30s = float(row.get("priceChange30sBps", 0.0))
+    trend_bps = float(row.get("trend300sBps", 0.0))
+    imb_ema = float(row.get("imbalanceTop10Ema", 0.0))
+    ofi_z = float(row.get("ofiZScore", 0.0))
+    mp_bps = float(row.get("microPricePremiumBps", 0.0))
+    if (px_chg30s <= -7.0 or trend_bps <= -10.0) and imb_ema > 0.40 and ofi_z > 0.8 and mp_bps > 0.002:
+        return 1
+    if (px_chg30s >= 7.0 or trend_bps >= 10.0) and imb_ema < -0.40 and ofi_z < -0.8 and mp_bps < -0.002:
+        return -1
+    return 0
+
+
 def _signal_institutional_ensemble(row: Dict[str, float]) -> int:
+    s_wick = _signal_wick_exhaustion_sniper(row)
+    if s_wick != 0:
+        return s_wick
     s_press = _signal_extreme_book_pressure(row)
     if s_press != 0:
         return s_press
@@ -97,6 +121,7 @@ STRATEGIES: Dict[str, Callable[[Dict[str, float]], int]] = {
     "Extreme_Book_Pressure": _signal_extreme_book_pressure,
     "Wall_Absorption_Exhaustion": _signal_wall_absorption_exhaustion,
     "Liquidation_Cascade_Alpha": _signal_liquidation_cascade,
+    "Wick_Exhaustion_Sniper": _signal_wick_exhaustion_sniper,
     "Institutional_Ensemble_Alpha": _signal_institutional_ensemble,
 }
 
@@ -276,6 +301,8 @@ class HFTBacktestEngine:
             sl_target_px = entry_px * (
                 1.0 - side * (self.config.sl_bps / 10000.0)
             )
+            dynamic_sl_px = sl_target_px
+            be_locked = False
 
             exit_idx = entry_idx + 1
             exit_reason = "TIME_EXPIRY"
@@ -317,13 +344,35 @@ class HFTBacktestEngine:
                 if passive_gross_bps > peak_passive_bps:
                     peak_passive_bps = passive_gross_bps
 
+                if (
+                    self.config.enable_breakeven_lock
+                    and not be_locked
+                    and peak_passive_bps >= self.config.breakeven_trigger_bps
+                ):
+                    be_locked = True
+                    dynamic_sl_px = entry_px * (
+                        1.0 + side * (self.config.breakeven_lock_bps / 10000.0)
+                    )
+
+                if be_locked:
+                    if side == 1 and cur_bid <= dynamic_sl_px:
+                        exit_reason = "BREAKEVEN_LOCK"
+                        exit_px = dynamic_sl_px
+                        is_taker_exit = False
+                        break
+                    elif side == -1 and cur_ask >= dynamic_sl_px:
+                        exit_reason = "BREAKEVEN_LOCK"
+                        exit_px = dynamic_sl_px
+                        is_taker_exit = False
+                        break
+
                 if side == 1:
                     if cur_bid >= tp_target_px or tr_max >= tp_target_px:
                         exit_reason = "TAKE_PROFIT"
                         exit_px = tp_target_px
                         is_taker_exit = is_taker_mode
                         break
-                    if cur_bid <= sl_target_px:
+                    if cur_bid <= dynamic_sl_px:
                         exit_reason = "STOP_LOSS"
                         exit_px = cur_bid
                         is_taker_exit = True
@@ -334,7 +383,7 @@ class HFTBacktestEngine:
                         exit_px = tp_target_px
                         is_taker_exit = is_taker_mode
                         break
-                    if cur_ask >= sl_target_px:
+                    if cur_ask >= dynamic_sl_px:
                         exit_reason = "STOP_LOSS"
                         exit_px = cur_ask
                         is_taker_exit = True
@@ -345,6 +394,29 @@ class HFTBacktestEngine:
                     imb50_ema = float(cur_row.get("imbalanceTop50Ema", 0.0))
                     signed_imb10 = imb10_ema * side
                     signed_imb50 = imb50_ema * side
+
+                    if (
+                        self.config.enable_early_adverse_cut
+                        and hold_time <= self.config.early_adverse_cut_ms
+                        and passive_gross_bps <= -self.config.early_adverse_cut_loss_bps
+                    ):
+                        ofi_z = float(cur_row.get("ofiZScore", 0.0))
+                        if signed_imb10 < -0.45 and (ofi_z * side) < -0.8:
+                            exit_reason = "EARLY_ADVERSE_CUT"
+                            exit_px = cur_bid if side == 1 else cur_ask
+                            is_taker_exit = True
+                            break
+
+                    if (
+                        peak_passive_bps >= self.config.dynamic_trail_runner_trigger_bps
+                        and (peak_passive_bps - passive_gross_bps) >= self.config.dynamic_trail_buffer_bps
+                        and signed_imb10 < -0.20
+                    ):
+                        exit_reason = "TRAILING_RUNNER_TP"
+                        exit_px = passive_px
+                        is_taker_exit = False
+                        break
+
                     trail_act = max(14.0, self.config.tp_bps * 0.80)
 
                     if (

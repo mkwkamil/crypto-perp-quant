@@ -180,6 +180,13 @@ class OKXV5ExecutionGateway:
         env_base = os.environ.get("OKX_BASE_URL", "https://eea.okx.com").strip()
         self.base_url = (base_url or env_base).rstrip("/")
         self.audit_log_path = audit_log_path
+        if (
+            "eea.okx.com" in self.base_url
+            and self.instrument.endswith("-SWAP")
+            and self.mode in ("DEMO", "LIVE")
+        ):
+            self.instrument = "BTC-USDC"
+            self.td_mode = "cash"
         self.orders_dispatched: int = 0
         self.orders_amended: int = 0
         self.orders_cancelled: int = 0
@@ -433,7 +440,24 @@ class OKXV5ExecutionGateway:
             resp = self._send_http_sync("POST", "/api/v5/trade/order", payload)
         self.orders_dispatched += 1
         cl_ord_id = str(payload["clOrdId"])
-        return resp.get("code") == "0", cl_ord_id, resp
+        data_arr = resp.get("data") or []
+        first_d = data_arr[0] if (isinstance(data_arr, list) and data_arr) else {}
+        s_code = str(first_d.get("sCode", "0"))
+        if resp.get("code") != "0":
+            return False, str(resp.get("msg", "ORDER_ERROR")), resp
+        if s_code != "0":
+            return False, str(first_d.get("sMsg", f"ORDER_REJECTED_{s_code}")), resp
+        return True, cl_ord_id, resp
+
+    def get_order_status_sync(self, cl_ord_id: str) -> Dict[str, Any]:
+        return self._send_http_sync(
+            "GET", f"/api/v5/trade/order?instId={self.instrument}&clOrdId={cl_ord_id}"
+        )
+
+    def get_pending_orders_sync(self) -> Dict[str, Any]:
+        return self._send_http_sync(
+            "GET", f"/api/v5/trade/orders-pending?instId={self.instrument}"
+        )
 
     def amend_maker_order_sync(
         self, cl_ord_id: str, new_px: float

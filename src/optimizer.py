@@ -22,6 +22,20 @@ def build_parametric_signal(params: StrategyParams) -> Callable[[Dict[str, float
     imb_th = params.imb_threshold
     flow_th = params.flow_threshold
 
+    if fam == "Wick_Exhaustion_Sniper":
+        def _sig_wick(row: Dict[str, float]) -> int:
+            px_chg30s = float(row.get("priceChange30sBps", 0.0))
+            trend_bps = float(row.get("trend300sBps", 0.0))
+            imb_ema = float(row.get("imbalanceTop10Ema", 0.0))
+            ofi_z = float(row.get("ofiZScore", 0.0))
+            mp_bps = float(row.get("microPricePremiumBps", 0.0))
+            if (px_chg30s <= -imb_th or trend_bps <= -(imb_th + 3.0)) and imb_ema > 0.40 and ofi_z > flow_th and mp_bps > 0.002:
+                return 1
+            if (px_chg30s >= imb_th or trend_bps >= (imb_th + 3.0)) and imb_ema < -0.40 and ofi_z < -flow_th and mp_bps < -0.002:
+                return -1
+            return 0
+        return _sig_wick
+
     if fam == "Wall_Absorption_Exhaustion":
         def _sig_abs(row: Dict[str, float]) -> int:
             cvd_z = float(row.get("cvd60sZScore", 0.0))
@@ -156,6 +170,24 @@ class WalkForwardOptimizer:
                     family="Liquidation_Cascade_Alpha",
                     imb_threshold=imb,
                     flow_threshold=0.0,
+                    tp_bps=tp,
+                    sl_bps=sl,
+                    max_hold_ms=hold,
+                )
+            )
+
+        for stretch, flow, tp, sl, hold in product(
+            [7.0, 10.0, 12.0],
+            [0.8, 1.2],
+            [12.0, 18.0, 24.0],
+            [16.0, 20.0, 25.0],
+            [180000, 300000, 600000],
+        ):
+            candidates.append(
+                StrategyParams(
+                    family="Wick_Exhaustion_Sniper",
+                    imb_threshold=stretch,
+                    flow_threshold=flow,
                     tp_bps=tp,
                     sl_bps=sl,
                     max_hold_ms=hold,

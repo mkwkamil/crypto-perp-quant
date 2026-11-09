@@ -1,0 +1,18 @@
+version: "3.8"
+
+services:
+  okx-collector:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: okx-collector
+    restart: always
+    volumes:
+      - ./data:/app/data
+    environment:
+      - PYTHONUNBUFFERED=1
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "50m"
+        max-file: "5"

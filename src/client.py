@@ -39,16 +39,21 @@ class OKXMarketDataClient:
                 "channel": self.config.trades_channel,
                 "instId": self.config.instrument,
             },
-            {
-                "channel": self.config.funding_channel,
-                "instId": self.config.instrument,
-            },
-            {
-                "channel": self.config.liquidation_channel,
-                "instType": self.config.inst_type,
-                "instId": self.config.instrument,
-            },
         ]
+        if self.config.inst_type == "SWAP" or self.config.instrument.endswith("-SWAP"):
+            args.extend(
+                [
+                    {
+                        "channel": self.config.funding_channel,
+                        "instId": self.config.instrument,
+                    },
+                    {
+                        "channel": self.config.liquidation_channel,
+                        "instType": self.config.inst_type,
+                        "instId": self.config.instrument,
+                    },
+                ]
+            )
         return json.dumps({"op": "subscribe", "args": args})
 
     async def _resync_orderbook(self, ws: websockets.ClientConnection) -> None:

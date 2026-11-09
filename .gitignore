@@ -2,6 +2,21 @@
 .idea/
 __pycache__/
 *.py[cod]
+.DS_Store
+
+# Market data and parquet storage
 data/
 *.parquet
-.DS_Store
+collector/data/
+collector_package/data/
+
+# Runtime locks, status and temp state
+.collector*
+*.lock
+*.tmp
+.news_seen.json
+.collector_host
+
+# Logs
+*.log
+*.log.*
