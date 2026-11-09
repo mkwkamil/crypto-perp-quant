@@ -16,6 +16,9 @@ flowchart LR
         VPS["Hetzner VPS"] --> OKX_WS["OKX WebSocket (L2 400 + Trades + OI + Mark/Index + Likwidacje)"]
         VPS --> REST["OKX REST (books-full 5000, Rubik, ogłoszenia)"]
         VPS --> RSS["10 źródeł newsów RSS/Atom"]
+        VPS --> XV["Binance + Bybit (transakcje, OI, funding, likwidacje)"]
+        XV --> PARQUET
+        VPS -.->|alarmy + raport dzienny| TG["Telegram"]
         OKX_WS --> PARQUET["Partycje Apache Parquet (zstd)"]
         REST --> PARQUET
         RSS --> PARQUET
@@ -40,7 +43,8 @@ flowchart LR
 
 ### I. Collector (Zdalna Chmura / VPS 24/7)
 Dedykowany mikroserwis działający w odizolowanym katalogu [`collector/`](collector/).
-- **Zadanie:** Nieprzerwane gromadzenie danych rynkowych (top-50 L2 co ~100 ms, pełne 400 poziomów co 5 s, 5000 poziomów co 60 s, transakcje, funding, likwidacje, open interest, mark/index price, statystyki Rubik, newsy i ogłoszenia OKX) do partycji Apache Parquet z kompresją zstd. Ok. 2,1 GB/dzień.
+- **Zadanie:** Nieprzerwane gromadzenie danych rynkowych (top-50 L2 co ~100 ms, pełne 400 poziomów co 5 s, 5000 poziomów co 60 s, transakcje, funding, likwidacje, open interest, mark/index price, statystyki Rubik, newsy i ogłoszenia OKX, a do tego transakcje, funding, OI i likwidacje z Binance i Bybit) do partycji Apache Parquet z kompresją zstd. Ok. 2,3–2,4 GB/dzień.
+- **Alerty:** Telegram (awarie, brak danych, backup, przypomnienie o logowaniu Google, raport dzienny), konfiguracja: `./setup_alerts.sh`.
 - **Kopie danych:** zakończone dni (UTC) trafiają co godzinę automatycznie na Google Drive (weryfikacja MD5); na Maca dane pobiera `./sync_data.sh`. Serwer usuwa stare dni dopiero wtedy, gdy brakuje miejsca i dzień jest już na Macu lub w chmurze.
 - **Odizolowanie:** Zero zależności od dashboardu, wykresów czy algorytmów egzekucyjnych.
 - **Zarządzanie:** Dynamiczny hot-reload śledzonych par bez restartu procesu (`./manage_pairs.sh {list|add|remove}`).
@@ -157,6 +161,7 @@ OKX-agent/
 ├── legacy_archive/            # Zarchiwizowany kod starego bota HFT/scalp (nieużywany)
 ├── sync_data.sh               # Most danych: zaciąga pliki Parquet z VPS na Maca
 ├── setup_cloud_backup.sh      # Logowanie serwera do Google Drive (tunel SSH, co 7 dni)
+├── setup_alerts.sh            # Jednorazowa konfiguracja alertów Telegram na serwerze
 ├── restore_from_drive.sh      # Odtworzenie data/ z archiwów pobranych z Google Drive
 ├── data/                      # Zsynchronizowana lokalna baza Parquet (partycje Hive)
 ├── .env                       # Klucze API OKX (Demo / Real)

@@ -27,3 +27,4 @@ out/
 # Secrets
 .env
 .env.*
+.alerts.env

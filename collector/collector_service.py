@@ -22,6 +22,7 @@ from typing import Any, Awaitable, Deque, Dict, List, Optional, Pattern, Set
 import websockets
 from websockets.exceptions import ConnectionClosed
 
+from src.alerts import TelegramAlerter
 from src.features import RealTimeFeatureEngine
 from src.instruments import (
     CONFIG_FILENAME,
@@ -38,6 +39,7 @@ from src.instruments import (
 from src.lock import CollectorLock
 from src.orderbook import L2OrderBookState
 from src.storage import ParquetStorageEngine
+from src.venues import SUPPORTED_VENUES, ExternalVenueFeeds
 
 logger = logging.getLogger("OKXCollector.Service")
 
@@ -58,6 +60,9 @@ ATOM_NS = "{http://www.w3.org/2005/Atom}"
 SYNC_MARKER_FILENAME = ".synced_through"
 CLOUD_LEDGER_FILENAME = ".cloud_backed_up"
 CLOUD_STATUS_FILENAME = ".cloud_backup_status.json"
+CLOUD_AUTH_FILENAME = ".cloud_auth_utc"
+CLOUD_TOKEN_LIFETIME_DAYS = 7.0
+ALERTS_CONFIG_PATH = Path(__file__).resolve().parent / ".alerts.env"
 RUBIK_PERIOD_MS = 300_000
 
 NEWS_FEEDS = [
@@ -229,6 +234,8 @@ class MultiInstrumentCollector:
         rubik_interval_sec: float = 300.0,
         full_book_interval_sec: float = 60.0,
         full_book_levels: int = 5000,
+        external_venues: Optional[List[str]] = None,
+        alerts_config: Path = ALERTS_CONFIG_PATH,
     ):
         self.data_dir = data_dir
         self.config_path = config_path
@@ -290,6 +297,10 @@ class MultiInstrumentCollector:
             "index_price": [],
             "rubik": [],
             "book_full": [],
+            "x_trades": [],
+            "x_ticker": [],
+            "x_open_interest": [],
+            "x_liquidations": [],
         }
         self.last_flush_ts: Dict[str, float] = {k: now for k in self.buffers}
         self.stream_counts: Dict[str, int] = {k: 0 for k in self.buffers}
@@ -322,6 +333,18 @@ class MultiInstrumentCollector:
         self._load_news_state()
         self._rubik_state_file = self.data_dir / ".rubik_seen.json"
         self._load_rubik_state()
+
+        self.venues = ExternalVenueFeeds(
+            sink=self._sink_external,
+            swaps_provider=lambda: list(self.swap_instruments),
+            stop_event=self._stop_event,
+            venues=list(SUPPORTED_VENUES) if external_venues is None else external_venues,
+        )
+        self.alerter = TelegramAlerter(alerts_config, self.data_dir / ".alerts_state.json")
+
+    def _sink_external(self, stream_key: str, row: Dict[str, Any]) -> None:
+        self.buffers[stream_key].append(row)
+        self._check_and_flush(stream_key)
 
     def _spawn(self, coro: Awaitable[Any]) -> asyncio.Task:
         task = asyncio.ensure_future(coro)
@@ -1041,6 +1064,8 @@ class MultiInstrumentCollector:
             except Exception as exc:
                 logger.warning(f"[CONFIG] Live (un)subscribe failed ({exc}). Will apply on reconnect.")
 
+        if added_swaps or removed_swaps:
+            await self.venues.refresh()
         if added_spot or added_swaps:
             self._meta_wakeup.set()
         self._write_status_file()
@@ -1250,11 +1275,28 @@ class MultiInstrumentCollector:
             if state.needs_resync or (state.awaiting_snapshot and now - state.reset_at > self.snapshot_timeout_sec):
                 self._schedule_resync(inst)
 
+    def _cloud_reauth_due_days(self) -> Optional[float]:
+        try:
+            auth_at = float((self.data_dir / CLOUD_AUTH_FILENAME).read_text(encoding="utf-8").strip())
+        except (OSError, ValueError):
+            return None
+        return round(CLOUD_TOKEN_LIFETIME_DAYS - (time.time() - auth_at) / 86400.0, 2)
+
     def _write_status_file(self, status: str = "RUNNING") -> None:
+        data = self._status_snapshot(status)
+        try:
+            tmp = self.status_file.with_name(f"{self.status_file.name}.tmp")
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=2)
+            os.replace(tmp, self.status_file)
+        except Exception as exc:
+            logger.debug(f"Status file write notice: {exc}")
+
+    def _status_snapshot(self, status: str = "RUNNING") -> Dict[str, Any]:
         now_ts = time.time()
         now_ms = int(now_ts * 1000)
         uptime_sec = int(now_ts - self.start_time)
-        data = {
+        return {
             "status": status,
             "pid": os.getpid(),
             "uptime_sec": uptime_sec,
@@ -1293,15 +1335,23 @@ class MultiInstrumentCollector:
             "rubik_errors": self.rubik_errors,
             "full_book_errors": self.full_book_errors,
             "subscription_errors": list(self.subscription_errors),
+            "external_venues": self.venues.snapshot(),
+            "cloud_reauth_due_days": self._cloud_reauth_due_days(),
+            "min_free_gb": self.min_free_gb,
+            "alerts_enabled": self.alerter.enabled,
             "last_heartbeat_utc": time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(now_ts)),
         }
-        try:
-            tmp = self.status_file.with_name(f"{self.status_file.name}.tmp")
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(data, f, indent=2)
-            os.replace(tmp, self.status_file)
-        except Exception as exc:
-            logger.debug(f"Status file write notice: {exc}")
+
+    async def _alerts_loop(self) -> None:
+        await self._sleep_or_stop(120.0)
+        while not self._stop_event.is_set():
+            try:
+                if self.alerter.enabled:
+                    for text in self.alerter.evaluate(self._status_snapshot()):
+                        await asyncio.to_thread(self.alerter.send, text)
+            except Exception as exc:
+                logger.warning(f"Alerts loop error: {exc}")
+            await self._sleep_or_stop(60.0)
 
     async def _telemetry_loop(self) -> None:
         last_summary = time.monotonic()
@@ -1392,6 +1442,14 @@ class MultiInstrumentCollector:
         self._spawn(self._config_watch_loop())
         self._spawn(self._disk_guard_loop())
         self._spawn(self._meta_loop())
+        self._spawn(self._alerts_loop())
+        for coro in self.venues.tasks():
+            self._spawn(coro)
+        self._spawn(asyncio.to_thread(
+            self.alerter.send,
+            f"START: kolektor uruchomiony. OKX: {len(self.all_instruments)} instrumentów, "
+            f"inne giełdy: {', '.join(self.venues.venues) or 'brak'}.",
+        ))
 
         backoff = 1.0
         try:
@@ -1467,6 +1525,13 @@ class MultiInstrumentCollector:
         self._save_rubik_state()
         self._write_status_file(status="STOPPED")
         logger.info(f"All streams flushed. Total records written this session: {self.storage.total_flushed}")
+        try:
+            await asyncio.wait_for(
+                asyncio.to_thread(self.alerter.send, "STOP: kolektor zatrzymany (restart, wdrożenie lub wyłączenie serwera)."),
+                timeout=20.0,
+            )
+        except Exception:
+            pass
 
     def stop(self) -> None:
         if self._stop_event.is_set():
@@ -1497,6 +1562,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--rubik-interval", type=float, default=300.0, help="Seconds between OKX Rubik REST polls, 0 disables")
     parser.add_argument("--full-book-interval", type=float, default=60.0, help="Seconds between REST books-full snapshots of every instrument, 0 disables")
     parser.add_argument("--full-book-levels", type=int, default=5000, help="Levels per side requested from REST books-full (max 5000)")
+    parser.add_argument("--external-venues", type=str, default=",".join(SUPPORTED_VENUES), help="Extra perp venues mirrored for every OKX USDT swap (binance,bybit; empty disables)")
+    parser.add_argument("--alerts-config", type=Path, default=ALERTS_CONFIG_PATH, help="File with TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID")
     parser.add_argument("--log-level", type=str, default="INFO", help="DEBUG, INFO, WARNING, ERROR")
     return parser.parse_args()
 
@@ -1551,6 +1618,8 @@ async def main() -> None:
             rubik_interval_sec=args.rubik_interval,
             full_book_interval_sec=args.full_book_interval,
             full_book_levels=args.full_book_levels,
+            external_venues=[v.strip().lower() for v in args.external_venues.split(",") if v.strip()],
+            alerts_config=args.alerts_config,
         )
         logger.info(
             f"Headless collector started | spot={spot_list} | swaps={swap_list} | dir={data_dir} "

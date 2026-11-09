@@ -17,9 +17,13 @@ Niezależny pakiet mikroserwisu zbierającego dane rynkowe z giełdy OKX (L2 Ord
 | `index_price` | WS `index-tickers` (np. BTC-USDT) | ~3/s | 35 MB |
 | `open_interest` | WS `open-interest` (swapy) | ~co 10 s | 5 MB |
 | `rubik` | REST Rubik: long/short ratio (konta, top traderzy, pozycje), taker volume, OI, margin loan ratio | co 5 min, interwał 5m; pierwszy start dociąga 48 h historii | <1 MB |
+| `x_trades` | Binance (`aggTrade`) i Bybit (`publicTrade`), perpy USDT odpowiadające swapom OKX | każda transakcja | 150–250 MB |
+| `x_ticker` | Binance `markPrice@1s`, Bybit `tickers`: mark, index, funding, następny funding | co 1 s | 10 MB |
+| `x_open_interest` | Binance REST co 10 s, Bybit przy każdej zmianie | 10 s / zmiana | 5 MB |
+| `x_liquidations` | Binance `forceOrder` (max 1/s na kontrakt), Bybit `allLiquidation` (wszystkie) | każda likwidacja | <1 MB |
 | `news` | CoinDesk, CoinTelegraph, TheBlock, Decrypt, BitcoinMagazine, CryptoSlate, TheDefiant, Blockworks, Fed, SEC + ogłoszenia OKX (listingi, delistingi, trading updates, wstrzymania wpłat/wypłat) | co 60 s | <1 MB |
 
-Razem ok. **2,1 GB/dzień**, czyli ok. **130 GB na 60 dni**. Poziomy w `orderbook`/`depth` mają format WS `[price, size, "0", orders]`, a w `book_full` format REST `[price, size, orders]`. Rozmiary w swapach są w kontraktach. `rubik` jest w formacie długim: `metric, ccy, instId, period, ts, field, value`.
+Razem ok. **2,3–2,4 GB/dzień**, czyli ok. **145 GB na 60 dni**. W strumieniach `x_*` kolumna `side` w likwidacjach jest ujednolicona z OKX: `sell` = zlikwidowany long, `buy` = zlikwidowany short (oryginał w `raw_side`). Ilości (`qty`) są w walucie bazowej (dla PEPE/SHIB/BONK w tysiącach, zgodnie z kontraktami `1000PEPEUSDT`). Symbole Binance/Bybit są wyprowadzane automatycznie ze swapów OKX (`BTC-USDT-SWAP` → `BTCUSDT`); wyłączenie: `--external-venues ""`. Poziomy w `orderbook`/`depth` mają format WS `[price, size, "0", orders]`, a w `book_full` format REST `[price, size, orders]`. Rozmiary w swapach są w kontraktach. `rubik` jest w formacie długim: `metric, ccy, instId, period, ts, field, value`.
 
 ## Miejsce na dysku i retencja
 
@@ -40,6 +44,19 @@ Jednorazowa konfiguracja:
 2. *Google Auth Platform → Branding*: nazwa aplikacji i e-mail. *Audience*: typ **External**, potem **Publish app** (status *In production*). W trybie *Testing* Google unieważnia token po 7 dniach i backup przestałby działać.
 3. *Clients → Create client* → typ **Desktop app** → skopiuj *Client ID* i *Client secret*.
 4. Na Macu: `./setup_cloud_backup.sh`. Skrypt otwiera tunel SSH i uruchamia konfigurację na serwerze. Wklej ID i secret, otwórz wyświetlony link `http://127.0.0.1:53682/auth?...` w przeglądarce, zaloguj się i zaakceptuj. Token zostaje tylko na serwerze, z uprawnieniem `drive.file` (dostęp wyłącznie do plików utworzonych przez backup).
+
+Aplikacja OAuth w trybie *Testing* wymaga ponownego logowania co 7 dni: ta sama komenda `./setup_cloud_backup.sh` (Client ID i secret są już zapisane na serwerze, wystarczy kliknąć link).
+
+## Alerty Telegram
+
+Kolektor co minutę sprawdza swój stan i wysyła na Telegram:
+
+- **ALARM / OK**: brak danych z OKX, Binance lub Bybit przez ponad 3 min, mało miejsca na dysku, backup nie działa od ponad 2 h, zaległości w backupie, usunięty dzień bez kopii, błędy zapisu Parquet (powtórka co 6 h, wiadomość „OK” po powrocie do normy),
+- **PRZYPOMNIENIE** na 1,5 dnia przed wygaśnięciem logowania Google,
+- **START / STOP** przy każdym uruchomieniu i zatrzymaniu,
+- **raport dzienny** ok. 06:00 UTC. Brak raportu oznacza, że serwer nie działa.
+
+Konfiguracja (jednorazowo, na Macu): `./setup_alerts.sh`. Skrypt przeprowadzi przez utworzenie bota w @BotFather, znajdzie Twój czat, zapisze `/root/okx-collector/.alerts.env` (chmod 600) i wyśle wiadomość testową z serwera. Kolektor wczyta plik bez restartu.
 
 Odtworzenie danych na Macu z pobranego folderu `okx-collector-data` (albo ze ścieżki aplikacji Google Drive): `./restore_from_drive.sh <folder>`.
 
@@ -66,6 +83,8 @@ collector/
     ├── instruments.py         # Obsługa dynamicznej listy instrumentów i OKX API
     ├── lock.py                # Blokada jednoinstancyjna (PID)
     ├── orderbook.py           # Drzewo arkusza zleceń L2 i kalkulacja głębokości
+    ├── venues.py              # Binance + Bybit: transakcje, mark/index/funding, OI, likwidacje
+    ├── alerts.py              # Alerty i raport dzienny na Telegram
     └── storage.py             # Zapis buforowany do zoptymalizowanych plików Parquet
 ```
 

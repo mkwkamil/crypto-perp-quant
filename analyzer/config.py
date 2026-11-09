@@ -25,6 +25,10 @@ STREAMS = (
     "mark_price",
     "index_price",
     "rubik",
+    "x_trades",
+    "x_ticker",
+    "x_open_interest",
+    "x_liquidations",
 )
 
 WHALE_NOTIONAL_USD = 35_000.0

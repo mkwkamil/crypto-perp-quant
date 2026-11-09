@@ -479,6 +479,66 @@ POLARS_SCHEMAS: Dict[str, pl.Schema] = {
 PYARROW_SCHEMAS["book_full"] = PYARROW_SCHEMAS["depth"]
 POLARS_SCHEMAS["book_full"] = POLARS_SCHEMAS["depth"]
 
+EXTERNAL_POLARS_SCHEMAS: Dict[str, pl.Schema] = {
+    "x_trades": pl.Schema(
+        {
+            "exchange": pl.String,
+            "symbol": pl.String,
+            "trade_id": pl.String,
+            "px": pl.Float64,
+            "qty": pl.Float64,
+            "side": pl.String,
+            "count": pl.Int64,
+            "ts": pl.Int64,
+            "local_ts": pl.Int64,
+        }
+    ),
+    "x_ticker": pl.Schema(
+        {
+            "exchange": pl.String,
+            "symbol": pl.String,
+            "mark_px": pl.Float64,
+            "index_px": pl.Float64,
+            "funding_rate": pl.Float64,
+            "next_funding_ts": pl.Int64,
+            "ts": pl.Int64,
+            "local_ts": pl.Int64,
+        }
+    ),
+    "x_open_interest": pl.Schema(
+        {
+            "exchange": pl.String,
+            "symbol": pl.String,
+            "oi": pl.Float64,
+            "oi_usd": pl.Float64,
+            "ts": pl.Int64,
+            "local_ts": pl.Int64,
+        }
+    ),
+    "x_liquidations": pl.Schema(
+        {
+            "exchange": pl.String,
+            "symbol": pl.String,
+            "side": pl.String,
+            "raw_side": pl.String,
+            "px": pl.Float64,
+            "avg_px": pl.Float64,
+            "qty": pl.Float64,
+            "status": pl.String,
+            "ts": pl.Int64,
+            "local_ts": pl.Int64,
+        }
+    ),
+}
+
+_ARROW_TYPES = {pl.String: pa.string(), pl.Float64: pa.float64(), pl.Int64: pa.int64()}
+
+for _name, _schema in EXTERNAL_POLARS_SCHEMAS.items():
+    POLARS_SCHEMAS[_name] = _schema
+    PYARROW_SCHEMAS[_name] = _with_utf8_metadata(
+        pa.schema([pa.field(col, _ARROW_TYPES[dtype], nullable=False) for col, dtype in _schema.items()])
+    )
+
 
 class ParquetStorageEngine:
     """Async Parquet writer with bounded in-flight batches, retries and crash-durable file commits."""
