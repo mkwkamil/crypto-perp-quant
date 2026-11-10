@@ -272,7 +272,56 @@ Serwer HTTP serwujący dane analityczne pod przyszły dashboard (TradingView Lig
    curl -s http://127.0.0.1:8080/api/coverage
    ```
 
-Kolejny etap: `analyzer/ui/` (Etap 4: interaktywny dashboard TradingView Lightweight Charts).
+### 4. Etap 4: Dashboard Analityczny Web (TradingView Lightweight Charts v5)
+
+Profesjonalny, lokalny dashboard analityczny działający w przeglądarce pod adresem `http://127.0.0.1:8080`, zbudowany w architekturze czystego ES Modules bez kroku budowania (zero npm, webpacka czy frameworków). Całość działa w 100% offline w oparciu o przypiętą bibliotekę **TradingView Lightweight Charts v5.2.1**.
+
+#### Uruchomienie
+
+```bash
+# Uruchomienie serwera API z automatycznym otwarciem dashboardu w domyślnej przeglądarce:
+./.venv/bin/python -m analyzer ui
+
+# Lub standardowy start bez otwierania przeglądarki:
+./.venv/bin/python -m analyzer serve
+```
+
+#### Układ i Panele Terminala
+
+1. **Główny panel świecowy (~54% wysokości):**
+   - Świece wielogiełdowe (OKX, Binance, Bybit) z oznaczeniem świec niezamkniętych (`closed=false`, półprzezroczyste) oraz niepełnych danych (`data_ok=false`, szare knoty).
+   - **Heatmapa płynności L2:** Własny plugin canvas (`ISeriesPrimitive`, `zOrder: bottom`) renderujący gęstość zleceń bid/ask w skali logarytmicznej pod świecami, bez przysłaniania knotów.
+   - **Pasma ścian płynności L2:** Poziome linie od `start_time` do `end_time` na cenie `px` z kodowaniem statusu (ACTIVE pełna linia z poświatą, ABSORBED pogrubiona, BROKEN przerywana, SPOOFED/FADED_AT_TOUCH kropkowana fioletowa, MOVED szara). Interaktywny tooltip na hover wyświetla peak USD, fill ratio, wykonany wolumen i odległość w BPS.
+   - **Markery newsów:** Ikony sentymentu i rangi (`HIGH` / `MEDIUM`) zintegrowane bezpośrednio ze świecami. Wiele nagłówków w jednej świecy agregowane jest w pojedynczy znacznik z licznikiem.
+   - **Dywergencje CVD:** Linie trendu łączące punkty zwrotne ceny i Global CVD z sygnałem potwierdzenia (`BEARISH` / `BULLISH`).
+2. **Panel Global CVD & Delta (~22% wysokości):**
+   - Linia skumulowanej delty wolumenu (Global CVD) na wszystkich trzech giełdach.
+   - Opcjonalne linie CVD per giełda (OKX niebieska, Binance żółta, Bybit pomarańczowa).
+   - Histogram delty netto (zielony/czerwony) dla każdej świecy.
+3. **Panel Likwidacji i Open Interest (~24% wysokości):**
+   - Dwukierunkowy histogram wymuszonych likwidacji w USD: likwidacje short (zielone słupki w górę), likwidacje long (czerwone słupki w dół).
+   - Linia Open Interest (`oi_usd`) prowadzona na niezależnej lewej osi Y (`priceScaleId: left`).
+   - Stopa finansowania ważona wielkością pozycji (`funding_rate_oiw`).
+4. **Interaktywna Legenda Terminalowa:**
+   - Synchronizowana w czasie rzeczywistym z ruchem celownika (crosshair) po wszystkich 3 panelach.
+   - Wartości numeryczne sformatowane w standardzie quant (`tabular-nums`: `$1.24M`, `350k`, `+12.4 bps`).
+5. **Zwijany Panel Boczny Newsów i Statystyk L2:**
+   - Pigułki z liczbą ścian według statusu (ACTIVE, ABSORBED, BROKEN itd.).
+   - Chronologiczna lista nagłówków z filtrem świecy, tagami sentymentu, odnośnikami do źródeł oraz metrykami reakcji ilościowej (drift ceny 15m/1h w BPS, zmiana CVD, kierunek reakcji rynkowej).
+
+#### Skróty Klawiszowe
+
+- `1`..`5` – natychmiastowa zmiana interwału (`1m`, `5m`, `15m`, `1h`, `4h`)
+- `R` – odświeżenie danych z API
+- `W` – przełączenie warstwy ścian L2
+- `H` – przełączenie warstwy heatmapy
+- `N` – otwarcie / zamknięcie bocznego panelu newsów
+
+#### Znane Ograniczenia
+
+- **Brak aktywnego połączenia WebSocket w UI:** Dashboard odpytuje lokalny serwer API HTTP (z opcjonalnym auto-odświeżaniem co 60 sekund). Nowe dane pojawiają się po pobraniu ich przez `./sync_data.sh`.
+- **Próg arkusza zleceń:** Ze względów wydajnościowych agregacja poziomów arkusza w endpointach `/api/heatmap` oraz `/api/walls` operuje na pre-filtrowanych zleceniach od progu 250,000 USD (zgodnie z `BOOK_FLOOR_USD` analyzera).
+
 Kod poprzedniego bota scalpującego (backtest, optymalizacja, paper trading, stary dashboard) znajduje się w `legacy_archive/`.
 
 ---
@@ -303,7 +352,22 @@ OKX-agent/
 │   ├── features.py            # Ściany L2 i ich los, newsy → świece, dywergencje Global CVD
 │   ├── api_cache.py           # Thread-safe LRU RAM cache z deduplikacją i gzipem (Etap 3)
 │   ├── server.py              # Lokalny serwer HTTP API (http://127.0.0.1:8080) (Etap 3)
-│   └── __main__.py            # CLI: python -m analyzer {coverage|bars|venues|news|walls|events|divergences|cache|serve|ui}
+│   ├── __main__.py            # CLI: python -m analyzer {coverage|bars|venues|news|walls|events|divergences|cache|serve|ui}
+│   └── ui/                    # Terminal dashboard na Lightweight Charts v5 (Etap 4)
+│       ├── index.html         # Szablon terminala bez buildu
+│       ├── styles.css         # Ciemny motyw quant (#0b0e11, tabular-nums)
+│       ├── app.js             # Stan URL hash, orkiestracja i obsługa skrótów
+│       ├── api.js             # Klient HTTP z AbortController i równoległym Promise.all
+│       ├── chart.js           # Multi-pane Lightweight Charts z synchronizacją crosshair
+│       ├── news.js            # Markery newsów, boczny panel i metryki dryfu
+│       ├── format.js          # Szybkie formatowanie liczb (1.2M, 350k, bps, UTC)
+│       ├── primitives/        # Własne pane views (ISeriesPrimitive)
+│       │   ├── heatmap.js     # Gęstość płynności pod świecami (zOrder: bottom)
+│       │   ├── walls.js       # Pasma ścian L2 z interaktywnym tooltipem
+│       │   └── divergences.js # Linie i markery dywergencji CVD
+│       └── vendor/            # Zależności offline
+│           ├── lightweight-charts.standalone.production.js # v5.2.1
+│           └── VERSION        # Metadane wersji i źródła
 ├── tests/                     # Testy warstwy danych i wskaźników (unittest, syntetyczne datasety)
 │
 ├── legacy_archive/            # Zarchiwizowany kod starego bota HFT/scalp (nieużywany)

@@ -411,7 +411,30 @@ class AnalyzerServerTest(unittest.TestCase):
         status, headers, body = self._get("/")
         self.assertEqual(status, 200)
         self.assertIn("text/html", headers.get("content-type", ""))
-        self.assertIn(b"TradingView", body)
+        self.assertIn(b"app-container", body)
+
+    def test_ui_static_assets_served_with_correct_mime(self) -> None:
+        files = [
+            ("/ui/index.html", "text/html"),
+            ("/ui/styles.css", "text/css"),
+            ("/ui/app.js", "application/javascript"),
+            ("/ui/chart.js", "application/javascript"),
+            ("/ui/api.js", "application/javascript"),
+            ("/ui/news.js", "application/javascript"),
+            ("/ui/format.js", "application/javascript"),
+            ("/ui/primitives/heatmap.js", "application/javascript"),
+            ("/ui/primitives/walls.js", "application/javascript"),
+            ("/ui/primitives/divergences.js", "application/javascript"),
+            ("/ui/vendor/lightweight-charts.standalone.production.js", "application/javascript"),
+            ("/ui/vendor/VERSION", "text/plain"),
+        ]
+
+        for path, expected_mime in files:
+            st, hdrs, content = self._get(path)
+            self.assertEqual(st, 200, f"Failed to serve {path}: got {st}")
+            self.assertTrue(len(content) > 0, f"Empty content for {path}")
+            content_type = hdrs.get("content-type", "")
+            self.assertIn(expected_mime, content_type, f"MIME mismatch for {path}: expected {expected_mime}, got {content_type}")
 
 
 if __name__ == "__main__":

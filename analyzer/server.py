@@ -206,7 +206,7 @@ class AnalyzerApiHandler(http.server.BaseHTTPRequestHandler):
             self._log_request_event(404, elapsed, "MISS", 0)
             return
 
-        mime_type = MIME_TYPES.get(target_file.suffix.lower(), mimetypes.guess_type(target_file.name)[0] or "application/octet-stream")
+        mime_type = MIME_TYPES.get(target_file.suffix.lower(), "text/plain; charset=utf-8" if target_file.name == "VERSION" else (mimetypes.guess_type(target_file.name)[0] or "application/octet-stream"))
         with open(target_file, "rb") as f:
             body = f.read()
 
