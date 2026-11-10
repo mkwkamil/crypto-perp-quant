@@ -112,7 +112,10 @@ def cmd_walls(loader: MarketDataLoader, args) -> None:
     shown = walls if args.all else walls.filter(pl.col("status") != "CANCELLED")
     if args.out:
         _write(walls, args.out)
-    columns = ["side", "px", "status", "start_time", "duration_s", "peak_usd", "sources", "min_distance_bps", "executed_usd", "fill_ratio", "reaction_1m_bps", "reaction_5m_bps"]
+    columns = [
+        "side", "px", "status", "start_time", "duration_s", "end_uncertainty_s", "peak_usd", "sources",
+        "min_distance_bps", "executed_usd", "fill_ratio", "reaction_1m_bps", "reaction_5m_bps",
+    ]
     _print(walls_to_time(shown).select(columns).tail(args.tail), args.tail)
 
 
@@ -144,7 +147,10 @@ def cmd_divergences(loader: MarketDataLoader, args) -> None:
     _print(engine.divergence_summary(found, config), 5)
     if args.out:
         _write(found, args.out)
-    columns = ["kind", "time_1", "time_2", "confirm_time", "price_change_bps", "cvd_change_usd", "cvd_change_share", "venues_diverging", "fwd_3_aligned_bps", "fwd_12_aligned_bps"]
+    columns = [
+        "kind", "time_1", "time_2", "confirm_time", "price_change_bps", "cvd_change_usd", "cvd_change_share",
+        "swing_atr", "venues_diverging", "fwd_3_aligned_bps", "fwd_12_aligned_bps",
+    ]
     _print(found.select(columns).tail(args.tail), args.tail)
 
 
@@ -162,6 +168,7 @@ def cmd_cache(loader: MarketDataLoader, args) -> None:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m analyzer", description="Quant analysis over the collector dataset.")
     parser.add_argument("--data-dir", default=None, help="Dataset root (default ./data or $OKX_DATA_DIR)")
+    parser.add_argument("--cache-dir", default=None, help="Cache root (default ./.cache/analyzer or $OKX_CACHE_DIR)")
     parser.add_argument("--no-cache", action="store_true", help="Compute bars straight from raw files")
     parser.add_argument("-v", "--verbose", action="store_true")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -232,6 +239,8 @@ def main(argv=None) -> int:
     kwargs = {"use_cache": not args.no_cache}
     if args.data_dir:
         kwargs["data_dir"] = args.data_dir
+    if args.cache_dir:
+        kwargs["cache_dir"] = args.cache_dir
     loader = MarketDataLoader(**kwargs)
     handlers = {
         "coverage": cmd_coverage,

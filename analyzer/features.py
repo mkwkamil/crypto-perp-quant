@@ -18,7 +18,7 @@ from .loader import MarketDataLoader, MarketLike
 
 logger = logging.getLogger("analyzer.features")
 
-WALL_STATUSES = ("ABSORBED", "BROKEN", "FADED_AT_TOUCH", "SPOOFED", "CANCELLED", "ACTIVE", "OUT_OF_VIEW")
+WALL_STATUSES = ("ABSORBED", "BROKEN", "FADED_AT_TOUCH", "SPOOFED", "MOVED", "CANCELLED", "ACTIVE", "OUT_OF_VIEW")
 WALL_SCHEMA = {
     "wall_id": pl.String,
     "side": pl.String,
@@ -28,6 +28,7 @@ WALL_SCHEMA = {
     "start_ts": pl.Int64,
     "last_seen_ts": pl.Int64,
     "end_ts": pl.Int64,
+    "end_uncertainty_s": pl.Float64,
     "duration_s": pl.Float64,
     "peak_usd": pl.Float64,
     "avg_usd": pl.Float64,
@@ -40,6 +41,8 @@ WALL_SCHEMA = {
     "crossed": pl.Boolean,
     "reaction_1m_bps": pl.Float64,
     "reaction_5m_bps": pl.Float64,
+    "moved_to": pl.String,
+    "track_id": pl.String,
 }
 
 
@@ -57,6 +60,8 @@ def divergence_schema(config: "DivergenceConfig") -> Dict[str, pl.DataType]:
         "cvd_2": pl.Float64,
         "cvd_change_usd": pl.Float64,
         "cvd_change_share": pl.Float64,
+        "swing_bps": pl.Float64,
+        "swing_atr": pl.Float64,
         "bars_apart": pl.Int64,
         "venues_diverging": pl.String,
     }
@@ -85,11 +90,23 @@ class WallConfig:
     * ``ABSORBED``       at least ``min_fill`` executed at the wall price and price held (potential pivot).
     * ``FADED_AT_TOUCH`` price reached the wall but it was withdrawn with little execution.
     * ``SPOOFED``        withdrawn with little execution once price came within ``approach_bps``.
+    * ``MOVED``          withdrawn far from price while a similar wall (size within ``move_size_ratio``)
+                          appeared on the same side within ``move_bps`` (re-pegged; see ``moved_to``).
     * ``CANCELLED``      withdrawn while price was far away (no signal).
+
+    The exact withdrawal moment is only known to lie between ``last_seen_ts`` and ``end_ts``
+    (``end_uncertainty_s``: ~5 s for ``depth``, up to 60 s for ``book_full``-only walls). Executions
+    are counted up to ``end_ts`` (fills are hard evidence), while the approach of price used for
+    ``touched``/``SPOOFED`` only up to ``last_seen_ts + touch_grace_s``, so price arriving after an
+    unseen withdrawal is not mistaken for a reaction to the wall.
+
+    With ``resolve_after_range`` the book is read ``close_search_s`` past the range end so walls standing
+    at the end get their real fate; without it statuses are as of the range end (live view).
 
     ``reaction_*_bps`` is the OKX price move after the wall ended, measured from the price at that
     moment and signed in the wall's defending direction (support: up is positive; resistance: down
     is positive). ``fill_ratio`` above 1 means the wall was replenished while being hit (iceberg).
+    Re-pegged walls are chained: ``track_id`` is the ``wall_id`` of the first wall of the chain.
     """
 
     min_usd: float = 1_500_000.0
@@ -102,7 +119,12 @@ class WallConfig:
     approach_bps: float = 5.0
     break_bps: float = 2.0
     break_window_s: float = 60.0
+    touch_grace_s: float = 5.0
+    move_bps: float = 10.0
+    move_size_ratio: float = 2.0
+    move_window_s: float = 5.0
     lookback_s: float = 3600.0
+    resolve_after_range: bool = True
     sources: Tuple[str, ...] = ("depth", "book_full")
 
     def __post_init__(self) -> None:
@@ -130,12 +152,18 @@ class DivergenceConfig:
 
     A pivot high is the highest high of ``pivot_bars`` bars on each side; it is confirmed only after
     those bars close, so ``confirm_time`` is the earliest moment the signal was knowable.
+    Two pivots form a pair only if price swung between them by at least ``min_swing_atr`` ATRs
+    (true-range average over ``atr_bars`` at the second pivot), so a slow drift is not read as two
+    tops, and the CVD gap is at least ``min_cvd_share`` of the volume traded between the pivots.
     """
 
     pivot_bars: int = 3
     min_gap_bars: int = 4
     max_gap_bars: int = 80
     min_price_bps: float = 2.0
+    min_swing_atr: float = 1.0
+    atr_bars: int = 14
+    min_cvd_share: float = 0.01
     forward_bars: Tuple[int, ...] = (3, 12)
 
 
@@ -158,7 +186,8 @@ class FeatureEngine:
         """Liquidity wall episodes on the OKX book overlapping ``time_range`` (``WALL_SCHEMA``)."""
         m = self.loader.market(market, ["okx"])
         inst = m.okx_inst
-        scan = TimeRange(max(time_range.start_ms - int(config.lookback_s * 1000), 0), time_range.end_ms)
+        settle_ms = int(config.close_search_s * 1000) if config.resolve_after_range else 0
+        scan = TimeRange(max(time_range.start_ms - int(config.lookback_s * 1000), 0), time_range.end_ms + settle_ms)
         keep_usd = config.min_usd * config.keep_ratio
         levels = pl.concat(
             [
@@ -173,7 +202,7 @@ class FeatureEngine:
                 for s in config.sources
             ],
             how="vertical",
-        ).select("ts", "source", "best_bid", "best_ask", "bid_far", "ask_far").sort("ts").collect()
+        ).select("ts", "source", "bid_far", "ask_far").sort("ts").collect().with_row_index("vi")
         if levels.is_empty() or views.is_empty():
             return pl.DataFrame(schema=WALL_SCHEMA)
         data_end = int(views["ts"].max())
@@ -194,23 +223,22 @@ class FeatureEngine:
         )
         if clusters.is_empty():
             return pl.DataFrame(schema=WALL_SCHEMA)
-        covering = []
-        views_cover = {"bid": pl.col("bid_far") <= pl.col("px"), "ask": pl.col("ask_far") >= pl.col("px")}
-        for side, coverage in views_cover.items():
-            side_clusters = clusters.filter(pl.col("side") == side)
-            if side_clusters.is_empty():
-                continue
-            covering.append(
-                side_clusters.join_where(
-                    views,
-                    pl.col("ts") >= pl.col("t_first"),
-                    pl.col("ts") <= pl.col("t_search"),
-                    coverage,
-                ).select("side", "px", "cluster", "ts", "source")
+        view_ts = views["ts"]
+        covers = pl.when(pl.col("side") == "bid").then(pl.col("bid_far") <= pl.col("px")).otherwise(pl.col("ask_far") >= pl.col("px"))
+        covering = (
+            clusters.with_columns(
+                view_ts.search_sorted(clusters["t_first"], "left").alias("lo"),
+                view_ts.search_sorted(clusters["t_search"], "right").alias("hi"),
             )
+            .select("side", "px", "cluster", pl.int_ranges("lo", "hi", dtype=pl.UInt32).alias("vi"))
+            .explode("vi")
+            .drop_nulls("vi")
+            .join(views, on="vi", how="inner")
+            .filter(covers)
+            .select("side", "px", "cluster", "ts", "source")
+        )
         obs = (
-            pl.concat(covering, how="vertical")
-            .join(levels, on=["side", "px", "ts", "source"], how="left")
+            covering.join(levels, on=["side", "px", "ts", "source"], how="left")
             .with_columns(pl.col("usd").is_not_null().alias("present"))
             .sort("side", "px", "cluster", "ts")
             .with_columns(
@@ -245,8 +273,12 @@ class FeatureEngine:
         )
         reach = self._wall_price_context(inst, episodes, scan, config)
         executed = self._wall_executions(inst, episodes, scan)
-        frame = episodes.join(reach, on="wall_id", how="left").join(executed, on="wall_id", how="left").with_columns(
-            pl.col("executed_usd").fill_null(0.0)
+        moves = _link_moves(episodes, config)
+        frame = (
+            episodes.join(reach, on="wall_id", how="left")
+            .join(executed, on="wall_id", how="left")
+            .join(moves, on="wall_id", how="left")
+            .with_columns(pl.col("executed_usd").fill_null(0.0))
         )
         frame = frame.with_columns(
             (pl.col("executed_usd") / pl.col("peak_usd")).alias("fill_ratio"),
@@ -267,13 +299,17 @@ class FeatureEngine:
             .then(pl.lit("FADED_AT_TOUCH"))
             .when(pl.col("min_distance_bps") <= config.approach_bps)
             .then(pl.lit("SPOOFED"))
+            .when(pl.col("moved_to").is_not_null())
+            .then(pl.lit("MOVED"))
             .otherwise(pl.lit("CANCELLED"))
         )
         frame = frame.with_columns(
             status.alias("status"),
             pl.when(pl.col("side") == "bid").then(pl.lit("support")).otherwise(pl.lit("resistance")).alias("role"),
             ((pl.col("eff_end") - pl.col("start_ts")) / 1000).alias("duration_s"),
+            ((pl.col("end_ts") - pl.col("last_seen_ts")) / 1000).alias("end_uncertainty_s"),
         )
+        frame = frame.join(_track_ids(frame), on="wall_id", how="left")
         return frame.select([pl.col(c).cast(t) for c, t in WALL_SCHEMA.items()]).sort("start_ts")
 
     def _wall_price_context(self, inst: str, episodes: pl.DataFrame, scan: TimeRange, config: WallConfig) -> pl.DataFrame:
@@ -289,7 +325,10 @@ class FeatureEngine:
                 pl.lit(None, pl.Float64).alias("reaction_5m_bps"),
             )
         is_bid = pl.col("side") == "bid"
-        during = out.join_where(path, pl.col("bucket") >= pl.col("start_ts") - 1000, pl.col("bucket") <= pl.col("eff_end")).group_by("wall_id").agg(
+        seen_until = out.select(
+            "wall_id", "side", "px", "start_ts", pl.min_horizontal("eff_end", pl.col("last_seen_ts") + int(config.touch_grace_s * 1000)).alias("seen_until")
+        )
+        during = seen_until.join_where(path, pl.col("bucket") >= pl.col("start_ts") - 1000, pl.col("bucket") <= pl.col("seen_until")).group_by("wall_id").agg(
             pl.when(is_bid)
             .then((pl.col("low") - pl.col("px")) / pl.col("px") * 1e4)
             .otherwise((pl.col("px") - pl.col("high")) / pl.col("px") * 1e4)
@@ -482,7 +521,8 @@ class FeatureEngine:
         backing the move). ``BULLISH``: price makes a lower low while CVD makes a higher low.
         Pivot pairs spanning a bar with missing data (``data_ok`` false) are skipped. Columns include
         both pivots, ``confirm_time``, price change (bps), CVD change (USD and as a share of the volume
-        traded between the pivots), ``venues_diverging`` (venues whose own CVD diverges too) and forward
+        traded between the pivots), the swing between the pivots (``swing_bps``, ``swing_atr``),
+        ``venues_diverging`` (venues whose own CVD diverges too) and forward
         returns from the confirmation bar, raw and aligned with the expected direction.
         """
         m = self.loader.market(market, venues)
@@ -490,10 +530,13 @@ class FeatureEngine:
         k = config.pivot_bars
         win = 2 * k + 1
         usable = pl.col("closed") & pl.col("data_ok") & pl.col("high").is_not_null()
+        prev_close = pl.col("close").shift(1)
+        true_range = pl.max_horizontal("high", prev_close) - pl.min_horizontal("low", prev_close)
         bars = bars.with_columns(
             usable.alias("usable"),
             (~usable).cast(pl.Int32).cum_sum().alias("bad_cum"),
             pl.col("volume_usd").cum_sum().alias("vol_cum"),
+            pl.when(usable).then(true_range).rolling_mean(config.atr_bars, min_samples=1).alias("atr"),
         )
         window_usable = pl.col("usable").cast(pl.Int8).rolling_min(win, center=True) == 1
         bars = bars.with_columns(
@@ -511,7 +554,7 @@ class FeatureEngine:
         results = []
         for kind, flag, price_col, sign in (("BEARISH", "pivot_high", "high", 1), ("BULLISH", "pivot_low", "low", -1)):
             piv = bars.filter(pl.col(flag)).select(
-                "i", "time", pl.col(price_col).alias("price"), "cvd_usd", "bad_cum", "vol_cum", *[f"cvd_usd_{v}" for v in m.venues]
+                "i", "time", pl.col(price_col).alias("price"), "cvd_usd", "bad_cum", "vol_cum", "atr", *[f"cvd_usd_{v}" for v in m.venues]
             )
             prev = piv.select(pl.all().shift(1).name.prefix("p1_"))
             pairs = pl.concat([prev, piv], how="horizontal").drop_nulls("p1_i")
@@ -527,6 +570,23 @@ class FeatureEngine:
             )
             if pairs.is_empty():
                 continue
+            between = (
+                pairs.select("p1_i", "i")
+                .with_columns(pl.int_ranges(pl.col("p1_i") + 1, "i", dtype=pl.UInt32).alias("j"))
+                .explode("j")
+                .join(bars.select(pl.col("i").alias("j"), "low", "high"), on="j", how="inner")
+                .group_by("p1_i", "i")
+                .agg(pl.col("low").min().alias("mid_low"), pl.col("high").max().alias("mid_high"))
+            )
+            swing = pl.col("p1_price") - pl.col("mid_low") if sign == 1 else pl.col("mid_high") - pl.col("p1_price")
+            share = cvd_change / (pl.col("vol_cum") - pl.col("p1_vol_cum"))
+            pairs = (
+                pairs.join(between, on=["p1_i", "i"], how="inner")
+                .with_columns((swing / pl.col("atr")).alias("swing_atr"), (swing / pl.col("p1_price") * 1e4).alias("swing_bps"))
+                .filter((pl.col("swing_atr") >= config.min_swing_atr) & (share.abs() >= config.min_cvd_share))
+            )
+            if pairs.is_empty():
+                continue
             diverging = [
                 pl.when((pl.col(f"cvd_usd_{v}") - pl.col(f"p1_cvd_usd_{v}")) * sign < 0).then(pl.lit(v)) for v in m.venues
             ]
@@ -534,7 +594,7 @@ class FeatureEngine:
                 pl.lit(kind).alias("kind"),
                 price_bps.alias("price_change_bps"),
                 cvd_change.alias("cvd_change_usd"),
-                (cvd_change / (pl.col("vol_cum") - pl.col("p1_vol_cum"))).alias("cvd_change_share"),
+                share.alias("cvd_change_share"),
                 gap.alias("bars_apart"),
                 (pl.col("i") + k).alias("confirm_i"),
                 pl.concat_str(diverging, separator=",", ignore_nulls=True).alias("venues_diverging"),
@@ -564,6 +624,8 @@ class FeatureEngine:
             pl.col("cvd_usd").alias("cvd_2"),
             "cvd_change_usd",
             "cvd_change_share",
+            "swing_bps",
+            "swing_atr",
             "bars_apart",
             "venues_diverging",
             *[c for n in config.forward_bars for c in (f"fwd_{n}_bps", f"fwd_{n}_aligned_bps")],
@@ -585,10 +647,59 @@ class FeatureEngine:
         return divergences.group_by("kind").agg(aggs).sort("kind")
 
 
+def _link_moves(episodes: pl.DataFrame, config: WallConfig) -> pl.DataFrame:
+    """``wall_id -> moved_to``: the similar same-side wall that appeared as this one was withdrawn."""
+    empty = pl.DataFrame(schema={"wall_id": pl.String, "moved_to": pl.String})
+    ended = episodes.filter(pl.col("end_ts").is_not_null()).select(
+        "side", "wall_id", "px", "last_seen_ts", "peak_usd", (pl.col("end_ts") + int(config.move_window_s * 1000)).alias("until")
+    )
+    born = episodes.select(
+        "side", pl.col("wall_id").alias("next_id"), pl.col("px").alias("next_px"), pl.col("start_ts").alias("next_start"), pl.col("peak_usd").alias("next_peak")
+    )
+    candidates = []
+    for side in ("bid", "ask"):
+        left = ended.filter(pl.col("side") == side)
+        right = born.filter(pl.col("side") == side).drop("side")
+        if left.is_empty() or right.is_empty():
+            continue
+        candidates.append(left.join_where(right, pl.col("next_start") >= pl.col("last_seen_ts"), pl.col("next_start") <= pl.col("until")))
+    if not candidates:
+        return empty
+    ratio = pl.col("next_peak") / pl.col("peak_usd")
+    moved = (
+        pl.concat(candidates, how="vertical")
+        .with_columns(((pl.col("next_px") / pl.col("px") - 1).abs() * 1e4).alias("move_bps"))
+        .filter(
+            (pl.col("next_px") != pl.col("px"))
+            & (pl.col("move_bps") <= config.move_bps)
+            & (ratio <= config.move_size_ratio)
+            & (ratio >= 1 / config.move_size_ratio)
+        )
+        .sort("move_bps", "next_start")
+        .unique(subset=["wall_id"], keep="first", maintain_order=True)
+        .unique(subset=["next_id"], keep="first", maintain_order=True)
+    )
+    return moved.select("wall_id", pl.col("next_id").alias("moved_to")) if moved.height else empty
+
+
+def _track_ids(walls: pl.DataFrame) -> pl.DataFrame:
+    """``wall_id -> track_id``, the first wall of its re-peg chain (itself when never moved into)."""
+    links = walls.filter(pl.col("moved_to").is_not_null())
+    parent = dict(zip(links["moved_to"].to_list(), links["wall_id"].to_list()))
+    roots = []
+    for wall_id in walls["wall_id"].to_list():
+        root, hops = wall_id, 0
+        while root in parent and hops < len(parent):
+            root, hops = parent[root], hops + 1
+        roots.append(root)
+    return pl.DataFrame({"wall_id": walls["wall_id"], "track_id": pl.Series(roots, dtype=pl.String)})
+
+
 def wall_bands(walls: pl.DataFrame) -> pl.DataFrame:
     """Chart-ready wall bands: price, time span (ms) and status, one row per wall."""
     return walls.select(
         "wall_id",
+        "track_id",
         "role",
         "status",
         "px",

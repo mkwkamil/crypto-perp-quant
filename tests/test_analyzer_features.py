@@ -3,15 +3,18 @@
 Run: ``./.venv/bin/python -m unittest discover -s tests -v``
 """
 
+import io
 import shutil
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timezone
 from pathlib import Path
 
 import polars as pl
 
 from analyzer import MarketDataLoader, TimeRange
+from analyzer.__main__ import main
 from analyzer.features import DivergenceConfig, FeatureEngine, WallConfig
 
 T0 = 1_794_000_000_000
@@ -48,8 +51,15 @@ class FeatureCase(unittest.TestCase):
         return FeatureEngine(MarketDataLoader(data_dir=self.data, cache_dir=self.tmp / "cache"))
 
 
+def _book(t: int, walls: dict) -> dict:
+    live = {key for key, (first, last) in walls.items() if first <= t <= last}
+    bids = [_level(99.4, 1)] + [_level(px, 2_000_000) for side, px in sorted(live, key=lambda k: -k[1]) if side == "bid"] + [_level(90.0, 1)]
+    asks = [_level(99.6, 1)] + [_level(px, 2_000_000) for side, px in sorted(live, key=lambda k: k[1]) if side == "ask"] + [_level(110.0, 1)]
+    return {"instId": "BTC-USDT-SWAP", "ts": T0 + t * SEC, "local_ts": T0 + t * SEC + 20, "bids": bids, "asks": asks}
+
+
 class WallFateTest(FeatureCase):
-    """Six walls of ~2M USD (BTC ctVal 0.01, 2M contracts) on one OKX book, one per fate."""
+    """Walls of ~2M USD (BTC ctVal 0.01, 2M contracts) on one OKX depth book, one per fate."""
 
     WALLS = {
         ("bid", 99.0): (0, 30),
@@ -58,17 +68,13 @@ class WallFateTest(FeatureCase):
         ("ask", 105.0): (0, 50),
         ("bid", 97.0): (0, 300),
         ("ask", 100.5): (45, 70),
+        ("ask", 103.0): (0, 60),
+        ("ask", 103.05): (60, 120),
     }
 
     def setUp(self) -> None:
         super().setUp()
-        snapshots = []
-        for t in range(0, 301, 5):
-            live = {key for key, (first, last) in self.WALLS.items() if first <= t <= last}
-            bids = [_level(99.4, 1)] + [_level(px, 2_000_000) for side, px in sorted(live, key=lambda k: -k[1]) if side == "bid"] + [_level(90.0, 1)]
-            asks = [_level(99.6, 1)] + [_level(px, 2_000_000) for side, px in sorted(live, key=lambda k: k[1]) if side == "ask"] + [_level(110.0, 1)]
-            snapshots.append({"instId": "BTC-USDT-SWAP", "ts": T0 + t * SEC, "local_ts": T0 + t * SEC + 20, "bids": bids, "asks": asks})
-        _write(self.data, "depth", snapshots)
+        _write(self.data, "depth", [_book(t, self.WALLS) for t in range(0, 301, 5)])
         tape = [(0, 99.5, 10, "buy"), (5, 99.5, 10, "buy")]
         tape += [(t, 99.0, 400_000, "sell") for t in (10, 15, 20)]
         tape += [(25, 99.5, 10, "buy"), (30, 99.6, 10, "buy"), (38, 100.97, 10, "buy"), (45, 100.0, 10, "sell")]
@@ -90,10 +96,17 @@ class WallFateTest(FeatureCase):
                 ("ask", 105.0): "CANCELLED",
                 ("bid", 97.0): "ACTIVE",
                 ("ask", 100.5): "FADED_AT_TOUCH",
+                ("ask", 103.0): "MOVED",
+                ("ask", 103.05): "CANCELLED",
             },
         )
         absorbed = fate[("bid", 99.0)]
         self.assertEqual((absorbed["start_ts"], absorbed["last_seen_ts"], absorbed["end_ts"]), (T0, T0 + 30 * SEC, T0 + 35 * SEC))
+        self.assertEqual(absorbed["end_uncertainty_s"], 5.0)
+        moved, landed = fate[("ask", 103.0)], fate[("ask", 103.05)]
+        self.assertEqual(moved["moved_to"], landed["wall_id"])
+        self.assertEqual((moved["track_id"], landed["track_id"]), (moved["wall_id"], moved["wall_id"]))
+        self.assertIsNone(fate[("ask", 105.0)]["moved_to"])
         self.assertAlmostEqual(absorbed["peak_usd"], 1_980_000.0)
         self.assertAlmostEqual(absorbed["executed_usd"], 3 * 396_000.0)
         self.assertEqual(absorbed["role"], "support")
@@ -101,13 +114,66 @@ class WallFateTest(FeatureCase):
         self.assertTrue(fate[("bid", 98.0)]["crossed"])
         self.assertIsNone(fate[("bid", 97.0)]["end_ts"])
 
+    def test_cli_commands_run(self):
+        base = ["--data-dir", str(self.data), "--cache-dir", str(self.tmp / "cache")]
+        commands = [
+            ["coverage"],
+            ["bars", "--interval", "1m", "--start", "all"],
+            ["venues", "--start", "all"],
+            ["walls", "--start", "all", "--all"],
+            ["events", "--start", "all"],
+            ["divergences", "--interval", "1m", "--start", "all", "--venues", "okx"],
+            ["news", "--start", "all"],
+        ]
+        for command in commands:
+            out = io.StringIO()
+            with redirect_stdout(out), redirect_stderr(io.StringIO()):
+                code = main(base + command)
+            self.assertIn(code, (0, 2), command)
+            self.assertTrue(out.getvalue() or code == 2, command)
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(main(base + ["walls", "--start", "all"]), 0)
+        self.assertIn("ABSORBED", out.getvalue())
+        self.assertTrue(any((self.tmp / "cache").rglob("*.parquet")))
+
     def test_threshold_and_summary(self):
         engine = self.engine()
         self.assertEqual(engine.walls("BTC", TimeRange(T0, T0 + 301 * SEC), WallConfig(min_usd=2_500_000.0)).height, 0)
         summary = engine.wall_summary(engine.walls("BTC", TimeRange(T0, T0 + 301 * SEC)))
-        self.assertEqual(summary["walls"].sum(), 6)
+        self.assertEqual(summary["walls"].sum(), len(self.WALLS))
         with self.assertRaises(ValueError):
             WallConfig(min_usd=400_000.0)
+
+
+class BookFullWallTest(FeatureCase):
+    """A ``book_full``-only bid wall (60 s snapshots) withdrawn somewhere between 60 s and 120 s."""
+
+    WALLS = {("bid", 99.0): (0, 60)}
+
+    def setUp(self) -> None:
+        super().setUp()
+        tape = [(t, 100.0) for t in range(0, 61, 10)] + [(90, 99.0)] + [(t, 100.0) for t in range(100, 241, 10)]
+        _write(self.data, "trades", [_trade(i, px, 10, "buy", T0 + t * SEC) for i, (t, px) in enumerate(tape)])
+        _write(self.data, "book_full", [_book(t, self.WALLS) for t in (0, 60)], 0)
+
+    def _late_snapshots(self) -> None:
+        _write(self.data, "book_full", [_book(t, self.WALLS) for t in (120, 180, 240)], 1)
+
+    def test_price_after_unseen_withdrawal_is_not_a_touch(self):
+        self._late_snapshots()
+        wall = self.engine().walls("BTC", TimeRange(T0, T0 + 241 * SEC)).row(0, named=True)
+        self.assertEqual((wall["sources"], wall["end_uncertainty_s"]), ("book_full", 60.0))
+        self.assertFalse(wall["touched"])
+        self.assertEqual(wall["status"], "CANCELLED")
+
+    def test_fate_resolved_after_range_end_and_cache_refresh(self):
+        engine = self.engine()
+        tr = TimeRange(T0, T0 + 100 * SEC)
+        self.assertEqual(engine.walls("BTC", tr)["status"].to_list(), ["ACTIVE"])
+        self._late_snapshots()
+        self.assertEqual(engine.walls("BTC", tr)["status"].to_list(), ["CANCELLED"])
+        self.assertEqual(engine.walls("BTC", tr, WallConfig(resolve_after_range=False))["status"].to_list(), ["ACTIVE"])
 
 
 class NewsEventTest(FeatureCase):
@@ -177,6 +243,16 @@ class DivergenceTest(FeatureCase):
         self.assertEqual(row["venues_diverging"], "okx")
         self.assertGreater(row["fwd_3_aligned_bps"], 0)
         self.assertEqual(engine.divergence_summary(found)["signals"].to_list(), [1])
+
+    def test_swing_and_flow_thresholds(self):
+        engine = self.engine()
+        tr = TimeRange(T0, T0 + 30 * MIN)
+        found = engine.cvd_divergences("BTC", "1m", tr, DivergenceConfig(pivot_bars=2), venues=["okx"]).row(0, named=True)
+        self.assertAlmostEqual(found["swing_bps"], (101.0 - 100.5) / 101.0 * 1e4)
+        self.assertGreater(found["swing_atr"], 1.0)
+        self.assertAlmostEqual(found["cvd_change_share"], -1.0)
+        for config in (DivergenceConfig(pivot_bars=2, min_swing_atr=found["swing_atr"] + 0.01), DivergenceConfig(pivot_bars=2, min_cvd_share=1.01)):
+            self.assertEqual(engine.cvd_divergences("BTC", "1m", tr, config, venues=["okx"]).height, 0)
 
     def test_no_signal_when_flow_confirms(self):
         found = self.engine().cvd_divergences("BTC", "1m", TimeRange(T0, T0 + 4 * MIN), DivergenceConfig(pivot_bars=2), venues=["okx"])

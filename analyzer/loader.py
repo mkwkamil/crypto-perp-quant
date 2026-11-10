@@ -150,10 +150,10 @@ class MarketDataLoader:
         return max(stamps)
 
     def earliest_ms(self) -> int:
-        stamps = [s for s in (self.catalog.first_flush_ms(x) for x in _ANCHOR_STREAMS) if s]
+        stamps = [s for s in (self.catalog.first_record_ms(x) for x in _ANCHOR_STREAMS) if s]
         if not stamps:
             raise NoDataError(f"No market data under {self.data_dir}")
-        return min(stamps) - 60_000
+        return min(stamps)
 
     def resolve_range(
         self,

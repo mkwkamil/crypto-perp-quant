@@ -227,6 +227,17 @@ class DataCatalog:
                 return min(stamps)
         return None
 
+    def first_record_ms(self, stream: str) -> Optional[int]:
+        """Exact earliest record time: the minimum time column of the first flushed file."""
+        for date in self.dates(stream):
+            files = [f for f in self._partition(stream, date) if f.flush_ms]
+            if not files:
+                continue
+            first = min(files, key=lambda f: f.flush_ms)
+            value = pl.scan_parquet(first.path).select(pl.col(self.spec(stream).time_col).min()).collect().item()
+            return int(value) if value is not None else first.flush_ms
+        return None
+
     def gaps(self, stream: str, min_gap_ms: int = 5 * 60_000) -> List[Tuple[int, int]]:
         """Outages of a dense stream: consecutive flushes further apart than ``min_gap_ms``."""
         stamps = [f.flush_ms for f in self.files(stream) if f.flush_ms]

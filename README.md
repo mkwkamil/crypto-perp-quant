@@ -155,11 +155,18 @@ ze stroną takera uderzającą w ścianę. Los (`status`):
 | `BROKEN` | ≥ 25% zrealizowane i cena przeszła ≥ 2 bps przez poziom w ciągu 60 s (przebicie z impetem) |
 | `FADED_AT_TOUCH` | cena dotknęła ściany, a ta zniknęła prawie bez realizacji |
 | `SPOOFED` | ściana wycofana, gdy cena zbliżyła się na ≤ 5 bps (pułapka na retail) |
-| `CANCELLED` | wycofana daleko od ceny (brak sygnału — ok. 93% przypadków dla BTC) |
+| `MOVED` | wycofana daleko od ceny, ale podobna ściana (rozmiar ×0.5–2) pojawiła się po tej samej stronie w odległości ≤ 10 bps (przestawienie; `moved_to`, `track_id`) |
+| `CANCELLED` | wycofana daleko od ceny bez następcy (brak sygnału) |
 | `ACTIVE` / `OUT_OF_VIEW` | stoi do końca danych / cena odjechała poza zasięg snapshotów |
 
-Kolumny m.in.: `px`, `role` (support/resistance), `start_ts`/`end_ts`, `duration_s`, `peak_usd`, `sources`, `min_distance_bps`,
-`executed_usd`, `fill_ratio` (> 1 = iceberg odnawiany), `reaction_1m_bps`/`reaction_5m_bps` (ruch po zniknięciu ściany, dodatni = w kierunku obrony).
+Kolumny m.in.: `px`, `role` (support/resistance), `start_ts`/`last_seen_ts`/`end_ts`, `end_uncertainty_s`, `duration_s`, `peak_usd`, `sources`,
+`min_distance_bps`, `executed_usd`, `fill_ratio` (> 1 = iceberg odnawiany), `reaction_1m_bps`/`reaction_5m_bps` (ruch po zniknięciu ściany,
+dodatni = w kierunku obrony), `moved_to`, `track_id` (pierwsza ściana łańcucha przestawień).
+
+Moment zdjęcia ściany jest znany tylko z dokładnością do odstępu snapshotów (`end_uncertainty_s`: ~5 s dla `depth`, do 60 s dla ścian widocznych
+tylko w `book_full`). Wykonania liczone są do `end_ts`, a zbliżenie ceny (dotyk, `SPOOFED`) tylko do `last_seen_ts` + 5 s, więc cena, która
+przyszła już po niewidocznym zdjęciu ściany, nie jest brana za reakcję na nią. Domyślnie (`resolve_after_range`) księga jest czytana 5 min po końcu
+zakresu, żeby ściany stojące na końcu dostały prawdziwy los; `WallConfig(resolve_after_range=False)` daje stan „na koniec zakresu” (widok live).
 
 **Mapowanie newsów** (`news_events`): newsy HIGH/MEDIUM + BULLISH/BEARISH (konfigurowalne `NewsConfig`) przypięte do świecy publikacji
 (`bar_time`, kotwica `ts_pub`, opcjonalnie `seen`), z `drift_<h>_bps` / `aligned_<h>_bps` (w kierunku sentymentu) dla 5m/15m/1h/4h,
@@ -167,8 +174,10 @@ Global CVD po newsie (`cvd_<h>_usd`), `volume_ratio_15m` (wolumen 15 min po news
 i `data_ok` (czy CVD obejmuje wszystkie giełdy). Newsy z historii feedów (backfill) są domyślnie pomijane.
 
 **Dywergencje CVD** (`cvd_divergences`): pivoty potwierdzone `pivot_bars` świecami z każdej strony; `BEARISH` = cena Higher High,
-Global CVD niższy szczyt (brak popytu); `BULLISH` = cena Lower Low, CVD wyższy dołek. Tylko świece `closed & data_ok`, `confirm_time` to
-najwcześniejszy moment, w którym sygnał był znany (bez look-ahead), plus `venues_diverging` i zwroty `fwd_3/fwd_12` po potwierdzeniu.
+Global CVD niższy szczyt (brak popytu); `BULLISH` = cena Lower Low, CVD wyższy dołek. Para szczytów liczy się tylko, gdy cena między nimi
+cofnęła się o ≥ 1 ATR (`swing_atr`, true range z 14 świec — powolny dryf to nie dwa szczyty), a różnica CVD to ≥ 1% wolumenu między nimi
+(`cvd_change_share`). Tylko świece `closed & data_ok`, `confirm_time` to najwcześniejszy moment, w którym sygnał był znany (bez look-ahead),
+plus `venues_diverging` i zwroty `fwd_3/fwd_12` po potwierdzeniu.
 
 ```bash
 ./.venv/bin/python -m analyzer walls --inst BTC --start 6h                # ściany ≥ 1.5M i ich los (--min-usd, --all, --out)
@@ -184,7 +193,7 @@ events = fe.news_events("BTC", loader.resolve_range("all"), "5m")
 div = fe.cvd_divergences("BTC", "5m", loader.resolve_range("all", interval="5m"))
 ```
 
-Czasy (ciepły cache): ściany BTC 3h/12h/doba ~0.1/0.4/1.2 s, newsy ~30 ms, dywergencje 1m za dobę ~40 ms. Księgi L2 są
+Czasy (ciepły cache): ściany BTC 3h/12h/doba ~0.08/0.2/0.3 s, newsy ~30 ms, dywergencje 1m za dobę ~40 ms. Księgi L2 są
 cache'owane jako poziomy ≥ 250k USD (`depth_levels`, `book_full_levels`) i zakresy widoczności snapshotów (`*_views`).
 
 Testy: `./.venv/bin/python -m unittest discover -s tests -v`.
