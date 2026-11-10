@@ -21,8 +21,9 @@ collector_package/data/
 *.log
 *.log.*
 
-# Analyzer exports
+# Analyzer exports and cache
 out/
+.cache/
 
 # Secrets
 .env

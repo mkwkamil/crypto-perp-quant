@@ -117,6 +117,6 @@ fi
 echo "================================================================="
 echo "Możesz teraz uruchomić analizy na Macu:"
 echo "  ./.venv/bin/python -m analyzer coverage"
-echo "  ./.venv/bin/python -m analyzer news --anchor pub"
-echo "  ./.venv/bin/python -m analyzer depth --inst BTC-USDT-SWAP --start 6h"
+echo "  ./.venv/bin/python -m analyzer venues --inst BTC --start 24h"
+echo "  ./.venv/bin/python -m analyzer bars --inst BTC --interval 5m --start 6h"
 echo "================================================================="

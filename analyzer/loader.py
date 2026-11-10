@@ -1,490 +1,606 @@
-"""Lazy Polars access layer over the Hive-partitioned Parquet lake produced by ``collector/``.
+"""Unified multi-venue market data layer (OKX + Binance + Bybit) built on Polars.
 
-All timestamps are epoch milliseconds (UTC). Bars are keyed by ``ts`` (bucket start, ms) and carry a
-``time`` column (``Datetime[ms, UTC]``). Every volume-like output is converted from contracts to base
-currency units, so SPOT and SWAP instruments are directly comparable.
+Every raw stream is normalized into one venue-tagged schema, then resampled onto a single
+epoch-aligned bar grid so price, per-venue taker delta, Global CVD, liquidations, open interest,
+funding and news line up row by row for any interval (1m, 5m, 15m, 1h, ...).
+
+Conventions shared by all frames:
+
+* ``ts`` is epoch milliseconds (exchange event time); bar frames carry ``time`` as ``Datetime[ms, UTC]``
+  marking the bar open.
+* Sizes are in base currency (``qty``), notionals in USD (USDT/USDC treated as 1:1).
+* ``sign`` is the taker side: ``+1`` aggressive buy, ``-1`` aggressive sell.
+* Liquidation ``side`` names the liquidated position: ``long`` (forced sell) or ``short`` (forced buy).
+* Per-venue columns use the suffix ``_okx`` / ``_binance`` / ``_bybit``; unsuffixed columns are
+  cross-venue aggregates.
+
+Tick-level methods (``trades``, ``liquidations``, ``open_interest``, ``ticker``) read raw files; bar
+methods read the 1-second base cache (``analyzer.cache``) and are exact re-aggregations of it.
 """
 
-from __future__ import annotations
-
-import json
-from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
-from pathlib import Path
-from typing import Iterable, Optional, Sequence
+import logging
+from functools import reduce
+from typing import Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
 import polars as pl
 
-from analyzer.config import (
-    CONTRACT_VALUES,
-    DATA_DIR,
-    MARKET_WIDE_TAG,
-    STREAMS,
-    WHALE_NOTIONAL_USD,
-    base_ccy,
-    contract_value,
-    derivative_for,
-    duration_ms,
-    parse_time_ms,
-)
+from .cache import BASE_MS, CACHE_DIR, BaseCache
+from .catalog import DataCatalog, NoDataError, TimeRange
+from .config import DATA_DIR, MARKET_WIDE_TAG, OKX, STREAMS, Market, contract_value, duration_ms, parse_time_ms
 
-TIME_DTYPE = pl.Datetime("ms", "UTC")
-_RFC822_FORMAT = "%a, %d %b %Y %H:%M:%S %z"
+logger = logging.getLogger("analyzer.loader")
+
+MarketLike = Union[str, Market]
+
+TRADE_SCHEMA = {
+    "venue": pl.String,
+    "ts": pl.Int64,
+    "px": pl.Float64,
+    "qty": pl.Float64,
+    "notional": pl.Float64,
+    "sign": pl.Int8,
+    "trade_id": pl.String,
+}
+LIQUIDATION_SCHEMA = {
+    "venue": pl.String,
+    "ts": pl.Int64,
+    "side": pl.String,
+    "px": pl.Float64,
+    "qty": pl.Float64,
+    "notional": pl.Float64,
+}
+OI_SCHEMA = {"venue": pl.String, "ts": pl.Int64, "oi": pl.Float64, "oi_usd": pl.Float64}
+TICKER_SCHEMA = {
+    "venue": pl.String,
+    "ts": pl.Int64,
+    "mark_px": pl.Float64,
+    "index_px": pl.Float64,
+    "funding_rate": pl.Float64,
+}
+NEWS_SCHEMA = {
+    "ts": pl.Int64,
+    "first_seen_ts": pl.Int64,
+    "source": pl.String,
+    "title": pl.String,
+    "sentiment": pl.String,
+    "impact": pl.String,
+    "symbols": pl.List(pl.String),
+    "scope": pl.String,
+    "backfilled": pl.Boolean,
+    "link": pl.String,
+}
+
+BAR_SECTIONS = ("trades", "liquidations", "oi", "ticker", "news")
+_MAX_BARS = 2_000_000
+_NEWS_BACKFILL_MS = 60 * 60_000
+_STATE_LOOKBACK_MS = 15 * 60_000
+_DENSE_STREAMS = ("trades", "x_trades", "orderbook", "x_ticker", "mark_price")
+_ANCHOR_STREAMS = ("trades", "x_trades", "orderbook")
 
 
-class NoDataError(RuntimeError):
-    """Raised when a stream has no Parquet files at all."""
+def _typed(lf: pl.LazyFrame, schema: Dict[str, pl.DataType]) -> pl.LazyFrame:
+    present = lf.collect_schema()
+    return lf.select([(pl.col(c) if c in present else pl.lit(None)).cast(t).alias(c) for c, t in schema.items()])
 
 
-@dataclass(frozen=True)
-class TimeRange:
-    """Half-open interval ``[start_ms, end_ms)`` in epoch milliseconds."""
-
-    start_ms: int
-    end_ms: int
-
-    def __post_init__(self) -> None:
-        if self.end_ms <= self.start_ms:
-            raise ValueError(f"empty time range: {self.start_ms} >= {self.end_ms}")
-
-    @property
-    def duration_ms(self) -> int:
-        return self.end_ms - self.start_ms
-
-    def partition_dates(self, margin_days: int = 1) -> set[str]:
-        """Partition dates intersecting the range, widened to absorb midnight flush boundaries."""
-        first = datetime.fromtimestamp(self.start_ms / 1000, tz=timezone.utc).date() - timedelta(days=margin_days)
-        last = datetime.fromtimestamp(self.end_ms / 1000, tz=timezone.utc).date() + timedelta(days=margin_days)
-        return {(first + timedelta(days=i)).isoformat() for i in range((last - first).days + 1)}
-
-    def expand(self, before_ms: int = 0, after_ms: int = 0) -> "TimeRange":
-        return TimeRange(self.start_ms - before_ms, self.end_ms + after_ms)
+def _concat(frames: List[pl.LazyFrame], schema: Dict[str, pl.DataType]) -> pl.LazyFrame:
+    frames = [_typed(f, schema) for f in frames]
+    if not frames:
+        return pl.LazyFrame(schema=schema)
+    return pl.concat(frames, how="vertical") if len(frames) > 1 else frames[0]
 
 
-def ts_to_time(col: str = "ts") -> pl.Expr:
-    return pl.from_epoch(pl.col(col), time_unit="ms").dt.replace_time_zone("UTC").alias("time")
+def _pairs_filter(pairs: Sequence[Tuple[str, str]]) -> Optional[pl.Expr]:
+    terms = [(pl.col("exchange") == v) & (pl.col("symbol") == s) for v, s in pairs]
+    return reduce(lambda a, b: a | b, terms) if terms else None
 
 
-def contract_value_expr(inst_col: str = "instId") -> pl.Expr:
-    """Vectorised contracts-to-base multiplier for a column of instrument ids."""
-    return pl.col(inst_col).replace_strict(CONTRACT_VALUES, default=1.0, return_dtype=pl.Float64)
+def _to_time(col: str = "bucket") -> pl.Expr:
+    return pl.col(col).cast(pl.Datetime("ms")).dt.replace_time_zone("UTC").alias("time")
 
 
-def bucket_expr(step_ms: int, col: str = "ts") -> pl.Expr:
-    return (pl.col(col) // step_ms) * step_ms
+def _spread(grid: pl.DataFrame, long: pl.DataFrame, venues: Sequence[str], fields: Sequence[str]) -> pl.DataFrame:
+    """Long (bucket, venue, fields...) -> wide ``<field>_<venue>`` columns on the grid."""
+    out = grid
+    for v in venues:
+        part = long.filter(pl.col("venue") == v).select("bucket", *[pl.col(f).alias(f"{f}_{v}") for f in fields])
+        out = out.join(part, on="bucket", how="left")
+    return out
 
 
 class MarketDataLoader:
-    """Entry point for every analysis: partition pruning, schema evolution and multi-stream alignment."""
+    """Entry point for analysis, features and the dashboard API.
 
-    def __init__(self, data_dir: Path | str = DATA_DIR) -> None:
-        self.data_dir = Path(data_dir)
-        self._schema_cache: dict[Path, pl.Schema] = {}
+    >>> loader = MarketDataLoader()
+    >>> tr = loader.resolve_range("6h", interval="5m")
+    >>> bars = loader.bars("BTC", "5m", tr)
+    """
 
-    def partitions(self, stream: str) -> list[tuple[str, Path]]:
-        if stream not in STREAMS:
-            raise ValueError(f"unknown stream {stream!r}, expected one of {STREAMS}")
-        root = self.data_dir / f"stream={stream}"
-        if not root.is_dir():
-            return []
-        out = []
-        for part in sorted(root.glob("date=*")):
-            if part.is_dir():
-                out.append((part.name.split("=", 1)[1], part))
-        return out
-
-    def files(self, stream: str, tr: Optional[TimeRange] = None) -> list[Path]:
-        wanted = tr.partition_dates() if tr is not None else None
-        out: list[Path] = []
-        for day, part in self.partitions(stream):
-            if wanted is None or day in wanted:
-                out.extend(sorted(part.glob("*.parquet")))
-        return out
-
-    def schema(self, stream: str, files: Sequence[Path]) -> pl.Schema:
-        """Union of per-file schemas, so files written before a collector upgrade get null-filled columns."""
-        merged: dict[str, pl.DataType] = {}
-        for path in files:
-            file_schema = self._schema_cache.get(path)
-            if file_schema is None:
-                file_schema = pl.Schema(pl.read_parquet_schema(path))
-                self._schema_cache[path] = file_schema
-            for name, dtype in file_schema.items():
-                merged.setdefault(name, dtype)
-        return pl.Schema(merged)
-
-    def scan(
+    def __init__(
         self,
-        stream: str,
-        tr: Optional[TimeRange] = None,
-        inst_ids: Optional[Iterable[str]] = None,
-        time_col: str = "ts",
-    ) -> pl.LazyFrame:
-        files = self.files(stream, tr)
-        if not files:
-            every_file = self.files(stream)
-            if not every_file:
-                raise NoDataError(f"no parquet files for stream={stream} in {self.data_dir}")
-            return pl.LazyFrame(schema=self.schema(stream, every_file[:1]))
-        lf = pl.scan_parquet(
-            files,
-            schema=self.schema(stream, files),
-            missing_columns="insert",
-            extra_columns="ignore",
-            hive_partitioning=False,
-        )
-        if tr is not None:
-            lf = lf.filter(pl.col(time_col).is_between(tr.start_ms, tr.end_ms, closed="left"))
-        if inst_ids is not None:
-            lf = lf.filter(pl.col("instId").is_in(list(inst_ids)))
-        return lf
+        data_dir=DATA_DIR,
+        catalog: Optional[DataCatalog] = None,
+        cache_dir=CACHE_DIR,
+        use_cache: bool = True,
+    ):
+        self.catalog = catalog or DataCatalog(data_dir)
+        self.data_dir = self.catalog.data_dir
+        self.cache = BaseCache(self.catalog, cache_dir, enabled=use_cache)
 
-    def instruments(self) -> dict[str, list[str]]:
-        path = self.data_dir / "instruments.json"
-        if not path.exists():
-            return {"spot": [], "swaps": []}
-        raw = json.loads(path.read_text(encoding="utf-8"))
-        return {"spot": list(raw.get("spot", [])), "swaps": list(raw.get("swaps", []))}
+    @staticmethod
+    def market(market: MarketLike, venues: Optional[Iterable[str]] = None) -> Market:
+        resolved = market if isinstance(market, Market) else Market.resolve(market)
+        return resolved.restrict(tuple(venues) if venues else None)
 
-    def latest_ts(self, stream: str = "orderbook") -> int:
-        parts = self.partitions(stream)
-        for _, part in reversed(parts):
-            files = sorted(part.glob("*.parquet"))
-            if files:
-                lf = pl.scan_parquet(files, schema=self.schema(stream, files), missing_columns="insert", extra_columns="ignore")
-                value = lf.select(pl.col("ts").max()).collect().item()
-                if value is not None:
-                    return int(value)
-        raise NoDataError(f"no data in stream={stream}")
+    def latest_ms(self) -> int:
+        stamps = [s for s in (self.catalog.last_flush_ms(x) for x in _ANCHOR_STREAMS) if s]
+        if not stamps:
+            raise NoDataError(f"No market data under {self.data_dir}")
+        return max(stamps)
+
+    def earliest_ms(self) -> int:
+        stamps = [s for s in (self.catalog.first_flush_ms(x) for x in _ANCHOR_STREAMS) if s]
+        if not stamps:
+            raise NoDataError(f"No market data under {self.data_dir}")
+        return min(stamps) - 60_000
 
     def resolve_range(
         self,
-        start: Optional[str | int] = None,
-        end: Optional[str | int] = None,
-        default_lookback: str = "24h",
+        start: Optional[str] = "24h",
+        end: Optional[str] = None,
+        interval: Optional[str] = None,
     ) -> TimeRange:
-        """Relative inputs (``"6h"``) are anchored at the newest synced record, not at wall-clock time."""
-        anchor = self.latest_ts()
-        end_ms = parse_time_ms(end, anchor) if end is not None else anchor + 1
-        start_ms = parse_time_ms(start, end_ms) if start is not None else end_ms - duration_ms(default_lookback)
-        return TimeRange(int(start_ms), int(end_ms))
+        """Range from CLI/API strings, anchored at the newest data (not wall clock).
 
-    def coverage(self, stream: str = "orderbook", gap: str = "60s", tr: Optional[TimeRange] = None) -> pl.DataFrame:
-        """Continuous data segments per instrument; a new segment starts after a silence longer than ``gap``."""
-        gap_ms = duration_ms(gap)
-        lf = self.scan(stream, tr)
-        if "instId" in lf.collect_schema().names():
-            keys = ["instId"]
-            lf = lf.select("instId", "ts")
+        ``start`` accepts ``all``, a lookback before ``end`` (``6h``), epoch ms or ISO time; ``end``
+        defaults to the newest data. With ``interval`` the range is expanded to whole bars.
+        """
+        anchor = self.latest_ms()
+        end_ms = parse_time_ms(end, anchor) or anchor + 1
+        if start is None or str(start).strip().lower() in ("all", ""):
+            start_ms = self.earliest_ms()
         else:
-            keys = []
-            lf = lf.select("ts")
-        new_segment = pl.col("ts").diff().fill_null(gap_ms + 1) > gap_ms
-        if keys:
-            new_segment = new_segment.over(keys)
-        seg = (
-            lf.sort(*keys, "ts")
-            .with_columns(new_segment.cum_sum().alias("segment"))
-            .group_by(*keys, "segment")
-            .agg(pl.col("ts").min().alias("start_ms"), pl.col("ts").max().alias("end_ms"), pl.len().alias("rows"))
-            .with_columns(
-                ((pl.col("end_ms") - pl.col("start_ms")) / 3_600_000).round(2).alias("hours"),
-                ts_to_time("start_ms").alias("start"),
-                ts_to_time("end_ms").alias("end"),
-            )
-            .sort(*keys, "start_ms")
-            .collect()
-        )
-        return seg.drop("segment")
+            start_ms = parse_time_ms(start, end_ms)
+        tr = TimeRange(max(start_ms, 0), end_ms)
+        return tr.align(duration_ms(interval)) if interval else tr
 
-    def trades(self, inst_id: str | Sequence[str], tr: Optional[TimeRange] = None, dedupe: bool = True) -> pl.LazyFrame:
-        """Trades with ``qty`` in base currency and ``notional`` in quote currency."""
-        inst_ids = [inst_id] if isinstance(inst_id, str) else list(inst_id)
-        for inst in inst_ids:
-            contract_value(inst)
-        lf = self.scan("trades", tr, inst_ids)
-        if dedupe:
-            lf = lf.unique(subset=["instId", "tradeId"], keep="first")
-        return (
-            lf.with_columns((pl.col("sz") * contract_value_expr()).alias("qty"))
-            .with_columns(
-                (pl.col("qty") * pl.col("px")).alias("notional"),
-                pl.col("count").fill_null(1).alias("prints"),
-            )
-            .select("instId", "tradeId", "ts", "px", "qty", "notional", "side", "prints")
-            .sort("instId", "ts")
-        )
+    def _external(self, m: Market) -> List[Tuple[str, str]]:
+        return [(v, m.symbol(v)) for v in m.venues if v != OKX]
 
-    def candles(self, inst_id: str | Sequence[str], interval: str, tr: Optional[TimeRange] = None) -> pl.LazyFrame:
-        """OHLCV bars with aggressor split, volume delta, CVD, VWAP and whale notional per side."""
-        step = duration_ms(interval)
-        is_buy = pl.col("side") == "buy"
-        is_whale = pl.col("notional") >= WHALE_NOTIONAL_USD
-        return (
-            self.trades(inst_id, tr)
-            .with_columns(bucket_expr(step).alias("bucket"))
-            .group_by("instId", "bucket")
-            .agg(
-                pl.col("px").sort_by("ts").first().alias("open"),
-                pl.col("px").max().alias("high"),
-                pl.col("px").min().alias("low"),
-                pl.col("px").sort_by("ts").last().alias("close"),
-                pl.col("qty").sum().alias("volume"),
-                pl.col("notional").sum().alias("notional"),
-                pl.col("qty").filter(is_buy).sum().alias("buy_volume"),
-                pl.col("qty").filter(~is_buy).sum().alias("sell_volume"),
-                pl.col("prints").sum().alias("trades"),
-                pl.col("notional").filter(is_buy & is_whale).sum().alias("whale_buy_usd"),
-                pl.col("notional").filter(~is_buy & is_whale).sum().alias("whale_sell_usd"),
+    def trades(self, market: MarketLike, time_range: TimeRange, venues: Optional[Iterable[str]] = None) -> pl.LazyFrame:
+        """Taker prints of every leg in ``TRADE_SCHEMA``; OKX swap contracts converted to base."""
+        m = self.market(market, venues)
+        frames = []
+        if OKX in m.legs:
+            ct = contract_value(m.okx_inst, self.data_dir)
+            frames.append(
+                self.catalog.scan("trades", time_range, ["instId", "tradeId", "px", "sz", "side", "ts"])
+                .filter(pl.col("instId") == m.okx_inst)
+                .with_columns(pl.lit(OKX).alias("venue"), (pl.col("sz") * ct).alias("qty"), pl.col("tradeId").alias("trade_id"))
             )
-            .rename({"bucket": "ts"})
-            .sort("instId", "ts")
-            .with_columns(
-                (pl.col("buy_volume") - pl.col("sell_volume")).alias("delta"),
-                (pl.col("notional") / pl.col("volume")).alias("vwap"),
+        condition = _pairs_filter(self._external(m))
+        if condition is not None:
+            frames.append(
+                self.catalog.scan("x_trades", time_range, ["exchange", "symbol", "trade_id", "px", "qty", "side", "ts"])
+                .filter(condition)
+                .with_columns(pl.col("exchange").alias("venue"))
             )
-            .with_columns(pl.col("delta").cum_sum().over("instId").alias("cvd"), ts_to_time())
-        )
-
-    def orderbook_bars(self, inst_id: str, interval: str, tr: Optional[TimeRange] = None) -> pl.LazyFrame:
-        """Top-of-book aggregates per bar; ``asks``/``bids`` lists are never read thanks to projection pushdown."""
-        step = duration_ms(interval)
-        ct = contract_value(inst_id)
-        spread_bps = pl.col("spread") / pl.col("midPrice") * 1e4
-        return (
-            self.scan("orderbook", tr, [inst_id])
-            .select(
-                "ts", "midPrice", "spread", "bidVolTop10", "askVolTop10",
-                "imbalanceTop1", "imbalanceTop5", "imbalanceTop10", "imbalanceTop50",
+        frames = [
+            f.with_columns(
+                (pl.col("px") * pl.col("qty")).alias("notional"),
+                pl.when(pl.col("side") == "buy").then(1).otherwise(-1).alias("sign"),
             )
-            .with_columns(bucket_expr(step).alias("bucket"))
-            .group_by("bucket")
-            .agg(
-                pl.col("midPrice").sort_by("ts").first().alias("mid_open"),
-                pl.col("midPrice").max().alias("mid_high"),
-                pl.col("midPrice").min().alias("mid_low"),
-                pl.col("midPrice").sort_by("ts").last().alias("mid_close"),
-                spread_bps.mean().alias("spread_bps"),
-                spread_bps.max().alias("spread_bps_max"),
-                (pl.col("bidVolTop10") * ct).mean().alias("bid_depth10"),
-                (pl.col("askVolTop10") * ct).mean().alias("ask_depth10"),
-                pl.col("imbalanceTop1").mean().alias("imb1"),
-                pl.col("imbalanceTop5").mean().alias("imb5"),
-                pl.col("imbalanceTop10").mean().alias("imb10"),
-                pl.col("imbalanceTop50").mean().alias("imb50"),
-                pl.len().alias("book_updates"),
-            )
-            .rename({"bucket": "ts"})
-            .sort("ts")
-        )
+            for f in frames
+        ]
+        return _concat(frames, TRADE_SCHEMA).filter(pl.col("px") > 0).sort("ts", maintain_order=True)
 
-    def signal_bars(self, inst_id: str, interval: str, tr: Optional[TimeRange] = None) -> pl.LazyFrame:
-        """Collector-side microstructure features resampled to bars (OFI summed, stateful windows sampled last)."""
-        step = duration_ms(interval)
-        last = lambda name: pl.col(name).sort_by("ts").last()
-        return (
-            self.scan("signals", tr, [inst_id])
-            .with_columns(bucket_expr(step).alias("bucket"))
-            .group_by("bucket")
-            .agg(
-                pl.col("ofiTick").sum().alias("ofi"),
-                ((pl.col("microPrice") - pl.col("midPrice")) / pl.col("midPrice") * 1e4).mean().alias("microprice_dev_bps"),
-                last("takerBuyRatio60s").alias("taker_buy_ratio_60s"),
-                last("whaleNetDelta300s").alias("whale_net_300s"),
-                last("cvdWindow300s").alias("cvd_300s"),
-                last("cvdWindow900s").alias("cvd_900s"),
-                pl.col("bookPersistenceSec").mean().alias("book_persistence_s"),
-            )
-            .rename({"bucket": "ts"})
-            .sort("ts")
-            .with_columns(pl.col("ofi").cum_sum().alias("ofi_cum"))
-        )
+    def liquidations(self, market: MarketLike, time_range: TimeRange, venues: Optional[Iterable[str]] = None) -> pl.LazyFrame:
+        """Forced orders of every leg in ``LIQUIDATION_SCHEMA`` (bankruptcy / average fill price).
 
-    def liquidations(self, inst_id: str, tr: Optional[TimeRange] = None) -> pl.LazyFrame:
-        """Liquidation prints of the derivative linked to ``inst_id``; ``side == "sell"`` means a long was liquidated."""
-        deriv = derivative_for(inst_id)
-        ct = contract_value(deriv)
-        return (
-            self.scan("liquidations", tr, [deriv])
-            .unique(subset=["instId", "ts", "side", "bkPx", "sz"], keep="first")
-            .with_columns(
-                (pl.col("sz") * ct).alias("qty"),
-                pl.when(pl.col("side") == "sell").then(pl.lit("long")).otherwise(pl.lit("short")).alias("liquidated"),
-            )
-            .with_columns((pl.col("qty") * pl.col("bkPx")).alias("notional"))
-            .select("instId", "ts", "liquidated", "bkPx", "qty", "notional")
-            .sort("ts")
-        )
-
-    def liquidation_bars(self, inst_id: str, interval: str, tr: Optional[TimeRange] = None) -> pl.LazyFrame:
-        step = duration_ms(interval)
-        is_long = pl.col("liquidated") == "long"
-        return (
-            self.liquidations(inst_id, tr)
-            .with_columns(bucket_expr(step).alias("bucket"))
-            .group_by("bucket")
-            .agg(
-                pl.col("notional").filter(is_long).sum().alias("liq_long_usd"),
-                pl.col("notional").filter(~is_long).sum().alias("liq_short_usd"),
-                pl.len().alias("liq_count"),
-            )
-            .rename({"bucket": "ts"})
-            .sort("ts")
-        )
-
-    def funding(self, inst_id: str, tr: Optional[TimeRange] = None) -> pl.LazyFrame:
-        return (
-            self.scan("funding", tr, [derivative_for(inst_id)])
-            .select("ts", "fundingRate", "nextFundingRate", "premium", "fundingTime")
-            .rename({"fundingRate": "funding_rate", "nextFundingRate": "next_funding_rate", "fundingTime": "funding_time"})
-            .sort("ts")
-        )
-
-    def news(self, tr: Optional[TimeRange] = None, symbol: Optional[str] = None) -> pl.DataFrame:
-        """Deduplicated news events.
-
-        ``event_ts`` is the RSS publication time (falls back to first sighting); ``seen_ts`` is when the
-        collector first stored the headline, i.e. the earliest moment a live system could have reacted.
-        ``scope`` is ``DIRECT`` when the headline names the coin and ``MARKET`` for market-wide news.
+        Binance publishes at most one liquidation per symbol per second, so its totals are a lower
+        bound; OKX and Bybit stream every order. OKX can deliver liquidations hours late, which the
+        catalog covers by scanning files flushed up to two days after the range.
         """
-        files = self.files("news")
-        if not files:
-            return pl.DataFrame()
-        raw = pl.scan_parquet(files, schema=self.schema("news", files), missing_columns="insert", extra_columns="ignore")
-        pub = (
-            pl.col("pub_date")
-            .str.strip_chars()
-            .str.replace(r"(?i)\s(GMT|UTC|Z)$", " +0000")
-            .str.strptime(pl.Datetime("ms", "UTC"), _RFC822_FORMAT, strict=False)
-            .dt.epoch("ms")
-        )
-        key = pl.when(pl.col("link").str.len_chars() > 0).then(pl.col("link")).otherwise(pl.col("source") + "|" + pl.col("title"))
-        events = (
-            raw.with_columns(pub.alias("pub_ts"), key.alias("news_id"))
-            .sort("local_ts")
-            .group_by("news_id")
-            .agg(
-                pl.col("source").last(),
-                pl.col("title").last(),
-                pl.col("link").last(),
-                pl.col("sentiment").last(),
-                pl.col("impact").last(),
-                pl.col("related_symbols").last(),
-                pl.col("pub_ts").min(),
-                pl.col("local_ts").min().alias("seen_ts"),
+        m = self.market(market, venues)
+        frames = []
+        if OKX in m.legs and m.kind == "swap":
+            ct = contract_value(m.okx_inst, self.data_dir)
+            frames.append(
+                self.catalog.scan("liquidations", time_range, ["instId", "side", "bkPx", "sz", "ts"])
+                .filter(pl.col("instId") == m.okx_inst)
+                .with_columns(pl.lit(OKX).alias("venue"), pl.col("bkPx").alias("px"), (pl.col("sz") * ct).alias("qty"))
             )
-            .with_columns(
-                pl.coalesce("pub_ts", "seen_ts").alias("event_ts"),
-                pl.col("related_symbols").fill_null(MARKET_WIDE_TAG).str.to_uppercase().str.split(",").alias("symbols"),
-                pl.when(pl.col("sentiment") == "BULLISH").then(1).when(pl.col("sentiment") == "BEARISH").then(-1).otherwise(0)
-                .cast(pl.Int8)
-                .alias("direction"),
-            )
-            .with_columns(((pl.col("seen_ts") - pl.col("event_ts")) / 1000).alias("discovery_lag_s"))
-        )
-        if tr is not None:
-            events = events.filter(pl.col("event_ts").is_between(tr.start_ms, tr.end_ms, closed="left"))
-        if symbol is not None:
-            coin = base_ccy(symbol)
-            events = events.filter(pl.col("symbols").list.contains(coin) | pl.col("symbols").list.contains(MARKET_WIDE_TAG))
-            events = events.with_columns(
-                pl.when(pl.col("symbols").list.contains(coin)).then(pl.lit("DIRECT")).otherwise(pl.lit("MARKET")).alias("scope")
-            )
-        return events.with_columns(ts_to_time("event_ts")).sort("event_ts").collect()
-
-    def price_series(self, inst_id: str, tr: TimeRange, step: str = "1s") -> pl.DataFrame:
-        """High-resolution mid-price path with spread and aggressor flow, the base for event studies."""
-        step_ms = duration_ms(step)
-        book = (
-            self.scan("orderbook", tr, [inst_id])
-            .select("ts", "midPrice", "spread")
-            .with_columns(bucket_expr(step_ms).alias("bucket"))
-            .group_by("bucket")
-            .agg(
-                pl.col("midPrice").sort_by("ts").last().alias("mid"),
-                pl.col("midPrice").max().alias("hi"),
-                pl.col("midPrice").min().alias("lo"),
-                (pl.col("spread") / pl.col("midPrice") * 1e4).mean().alias("spread_bps"),
-            )
-        )
-        is_buy = pl.col("side") == "buy"
-        flow = (
-            self.trades(inst_id, tr)
-            .with_columns(bucket_expr(step_ms).alias("bucket"))
-            .group_by("bucket")
-            .agg(
-                pl.col("qty").sum().alias("volume"),
-                (pl.col("qty").filter(is_buy).sum() - pl.col("qty").filter(~is_buy).sum()).alias("delta"),
-            )
-        )
-        return (
-            book.join(flow, on="bucket", how="left")
-            .with_columns(pl.col("volume").fill_null(0.0), pl.col("delta").fill_null(0.0))
-            .rename({"bucket": "bar_ts"})
-            .sort("bar_ts")
-            .collect()
-        )
-
-    def market_frame(self, inst_id: str, interval: str = "5m", tr: Optional[TimeRange] = None) -> pl.DataFrame:
-        """Single-instrument, bar-aligned panel joining trades, book, signals, liquidations, funding and news.
-
-        Bars exist wherever trades or book updates exist (no synthetic bars inside collector outages).
-        Bars without trades are flat candles at the mid price with zero volume.
-        """
-        tr = tr or self.resolve_range()
-        step = duration_ms(interval)
-        candles = self.candles(inst_id, interval, tr).drop("instId", "time")
-        book = self.orderbook_bars(inst_id, interval, tr)
-        backbone = pl.concat([candles.select("ts"), book.select("ts")]).unique().sort("ts")
-        frame = backbone.join(candles, on="ts", how="left").join(book, on="ts", how="left")
-        frame = frame.join(self.signal_bars(inst_id, interval, tr), on="ts", how="left")
-        frame = frame.join(self.liquidation_bars(inst_id, interval, tr), on="ts", how="left")
-        funding_tr = tr.expand(before_ms=duration_ms("1d"))
-        try:
-            funding = self.funding(inst_id, funding_tr).select("ts", "funding_rate", "premium")
-            frame = frame.sort("ts").join_asof(funding, on="ts", strategy="backward")
-        except NoDataError:
-            frame = frame.with_columns(pl.lit(None, pl.Float64).alias("funding_rate"), pl.lit(None, pl.Float64).alias("premium"))
-        frame = frame.sort("ts").with_columns(
-            pl.coalesce("close", "mid_close").alias("close"),
-            pl.col("volume").fill_null(0.0),
-            pl.col("notional").fill_null(0.0),
-            pl.col("buy_volume").fill_null(0.0),
-            pl.col("sell_volume").fill_null(0.0),
-            pl.col("delta").fill_null(0.0),
-            pl.col("trades").fill_null(0),
-            pl.col("whale_buy_usd").fill_null(0.0),
-            pl.col("whale_sell_usd").fill_null(0.0),
-            pl.col("liq_long_usd").fill_null(0.0),
-            pl.col("liq_short_usd").fill_null(0.0),
-            pl.col("liq_count").fill_null(0),
-        )
-        frame = frame.with_columns(
-            pl.coalesce("open", "close").alias("open"),
-            pl.coalesce("high", "close").alias("high"),
-            pl.coalesce("low", "close").alias("low"),
-            pl.col("delta").cum_sum().alias("cvd"),
-        ).collect()
-        news = self.news(tr, symbol=inst_id)
-        if news.height:
-            counts = (
-                news.with_columns((pl.col("event_ts") // step * step).alias("ts"))
-                .group_by("ts")
-                .agg(
-                    pl.len().alias("news_count").cast(pl.Int32),
-                    (pl.col("direction") > 0).sum().alias("news_bullish").cast(pl.Int32),
-                    (pl.col("direction") < 0).sum().alias("news_bearish").cast(pl.Int32),
-                    (pl.col("impact") == "HIGH").sum().alias("news_high").cast(pl.Int32),
+        condition = _pairs_filter(self._external(m))
+        if condition is not None:
+            frames.append(
+                self.catalog.scan("x_liquidations", time_range, ["exchange", "symbol", "side", "px", "avg_px", "qty", "ts"])
+                .filter(condition)
+                .with_columns(
+                    pl.col("exchange").alias("venue"),
+                    pl.when(pl.col("avg_px") > 0).then(pl.col("avg_px")).otherwise(pl.col("px")).alias("px"),
                 )
             )
-            frame = frame.join(counts, on="ts", how="left")
-        else:
-            frame = frame.with_columns(
-                pl.lit(None, pl.Int32).alias(c) for c in ("news_count", "news_bullish", "news_bearish", "news_high")
+        frames = [
+            f.with_columns(
+                pl.when(pl.col("side") == "sell").then(pl.lit("long")).otherwise(pl.lit("short")).alias("side"),
+                (pl.col("px") * pl.col("qty")).alias("notional"),
             )
-        frame = frame.with_columns(
-            pl.col(c).fill_null(0) for c in ("news_count", "news_bullish", "news_bearish", "news_high")
+            for f in frames
+        ]
+        return (
+            _concat(frames, LIQUIDATION_SCHEMA)
+            .filter(pl.col("qty") > 0)
+            .unique(subset=["venue", "ts", "side", "px", "qty"], keep="first", maintain_order=True)
+            .sort("ts")
         )
-        return frame.with_columns(ts_to_time(), pl.lit(inst_id).alias("instId")).select(
-            "instId", "ts", "time", pl.exclude("instId", "ts", "time")
+
+    def open_interest(self, market: MarketLike, time_range: TimeRange, venues: Optional[Iterable[str]] = None) -> pl.LazyFrame:
+        """Open interest samples per venue in ``OI_SCHEMA`` (base units and USD)."""
+        m = self.market(market, venues)
+        frames = []
+        if OKX in m.legs and m.kind == "swap":
+            frames.append(
+                self.catalog.scan("open_interest", time_range, ["instId", "oiCcy", "oiUsd", "ts"])
+                .filter(pl.col("instId") == m.okx_inst)
+                .with_columns(pl.lit(OKX).alias("venue"), pl.col("oiCcy").alias("oi"), pl.col("oiUsd").alias("oi_usd"))
+            )
+        condition = _pairs_filter(self._external(m))
+        if condition is not None:
+            frames.append(
+                self.catalog.scan("x_open_interest", time_range, ["exchange", "symbol", "oi", "oi_usd", "ts"])
+                .filter(condition)
+                .with_columns(pl.col("exchange").alias("venue"))
+            )
+        return _concat(frames, OI_SCHEMA).filter(pl.col("oi") > 0).sort("ts")
+
+    def ticker(self, market: MarketLike, time_range: TimeRange, venues: Optional[Iterable[str]] = None) -> pl.LazyFrame:
+        """Mark / index / funding samples per venue in ``TICKER_SCHEMA``.
+
+        OKX publishes the three values on separate channels, so each OKX row carries one non-null
+        field; bar resampling takes the last non-null value per field.
+        """
+        m = self.market(market, venues)
+        frames = []
+        if OKX in m.legs:
+            frames.append(
+                self.catalog.scan("mark_price", time_range, ["instId", "markPx", "ts"])
+                .filter(pl.col("instId") == m.okx_inst)
+                .select(pl.lit(OKX).alias("venue"), "ts", pl.col("markPx").alias("mark_px"))
+            )
+            frames.append(
+                self.catalog.scan("index_price", time_range, ["instId", "idxPx", "ts"])
+                .filter(pl.col("instId") == m.okx_index)
+                .select(pl.lit(OKX).alias("venue"), "ts", pl.col("idxPx").alias("index_px"))
+            )
+            if m.kind == "swap":
+                frames.append(
+                    self.catalog.scan("funding", time_range, ["instId", "fundingRate", "ts"])
+                    .filter(pl.col("instId") == m.okx_inst)
+                    .select(pl.lit(OKX).alias("venue"), "ts", pl.col("fundingRate").alias("funding_rate"))
+                )
+        condition = _pairs_filter(self._external(m))
+        if condition is not None:
+            frames.append(
+                self.catalog.scan("x_ticker", time_range, ["exchange", "symbol", "mark_px", "index_px", "funding_rate", "ts"])
+                .filter(condition)
+                .with_columns(pl.col("exchange").alias("venue"))
+            )
+        return _concat(frames, TICKER_SCHEMA).sort("ts")
+
+    def news(
+        self,
+        time_range: Optional[TimeRange] = None,
+        asset: Optional[str] = None,
+        include_backfill: bool = True,
+    ) -> pl.DataFrame:
+        """Deduplicated headlines in ``NEWS_SCHEMA`` sorted by event time.
+
+        ``ts`` is the publication time when plausible, otherwise the first time the collector saw
+        the item. ``scope`` is ``direct`` (tags the asset), ``market`` (market-wide ``CRYPTO``) or
+        ``other``; with ``asset`` set, ``other`` rows are dropped. ``backfilled`` marks items first
+        seen more than an hour after publication (feed history), unreliable for event timing.
+        """
+        raw = self.catalog.scan(
+            "news", None, ["ts", "local_ts", "source", "title", "sentiment", "impact", "related_symbols", "link"]
         )
+        key = (
+            pl.when(pl.col("link").fill_null("") != "")
+            .then(pl.col("link"))
+            .otherwise(pl.col("source").fill_null("") + "|" + pl.col("title").fill_null(""))
+        )
+        frame = (
+            raw.with_columns(key.alias("_key"))
+            .sort("local_ts")
+            .unique(subset=["_key"], keep="first", maintain_order=True)
+            .with_columns(
+                pl.when((pl.col("ts") > 0) & (pl.col("ts") <= pl.col("local_ts") + 10 * 60_000))
+                .then(pl.col("ts"))
+                .otherwise(pl.col("local_ts"))
+                .alias("event_ts"),
+                pl.col("related_symbols")
+                .fill_null(MARKET_WIDE_TAG)
+                .str.to_uppercase()
+                .str.split(",")
+                .list.eval(pl.element().str.strip_chars())
+                .list.eval(pl.element().filter(pl.element() != ""))
+                .alias("symbols"),
+            )
+            .with_columns(
+                pl.col("local_ts").alias("first_seen_ts"),
+                ((pl.col("local_ts") - pl.col("event_ts")) > _NEWS_BACKFILL_MS).alias("backfilled"),
+                pl.col("sentiment").fill_null("NEUTRAL").str.to_uppercase(),
+                pl.col("impact").fill_null("LOW").str.to_uppercase(),
+            )
+            .drop("ts")
+            .rename({"event_ts": "ts"})
+        )
+        market_wide = pl.col("symbols").list.contains(MARKET_WIDE_TAG)
+        if asset:
+            base = Market.resolve(asset).base
+            scope = (
+                pl.when(pl.col("symbols").list.contains(base))
+                .then(pl.lit("direct"))
+                .when(market_wide)
+                .then(pl.lit("market"))
+                .otherwise(pl.lit("other"))
+            )
+        else:
+            scope = pl.when(market_wide).then(pl.lit("market")).otherwise(pl.lit("direct"))
+        frame = frame.with_columns(scope.alias("scope"))
+        if asset:
+            frame = frame.filter(pl.col("scope") != "other")
+        if time_range is not None:
+            frame = frame.filter(pl.col("ts").is_between(time_range.start_ms, time_range.end_ms, closed="left"))
+        if not include_backfill:
+            frame = frame.filter(~pl.col("backfilled"))
+        return _typed(frame, NEWS_SCHEMA).sort("ts").collect()
+
+    def _frame_setup(self, market: MarketLike, interval: str, time_range: TimeRange, venues) -> Tuple[Market, int, TimeRange, pl.DataFrame]:
+        m = self.market(market, venues)
+        every_ms = duration_ms(interval)
+        if every_ms % BASE_MS:
+            raise ValueError(f"Interval {interval} must be a whole number of seconds")
+        aligned = time_range.align(every_ms)
+        count = aligned.duration_ms // every_ms
+        if count > _MAX_BARS:
+            raise ValueError(f"{count} bars requested; use a larger interval or a shorter range")
+        grid = pl.DataFrame({"bucket": pl.int_range(aligned.start_ms, aligned.end_ms, every_ms, eager=True, dtype=pl.Int64)})
+        return m, every_ms, aligned, grid
+
+    def _state_base(self, m: Market, aligned: TimeRange, every_ms: int, sources: List[Tuple[str, List[Tuple[str, str]]]], fields: Sequence[str]) -> pl.DataFrame:
+        """Last value per (bar, venue) for state series, seeded from a short lookback before the range."""
+        lookback = TimeRange(max(aligned.start_ms - _STATE_LOOKBACK_MS, 0), aligned.end_ms)
+        parts = [self.cache.scan(kind, lookback, pairs) for kind, pairs in sources if pairs]
+        if not parts:
+            return pl.DataFrame(schema={"bucket": pl.Int64, "venue": pl.String, **{f: pl.Float64 for f in fields}})
+        return (
+            pl.concat(parts, how="vertical")
+            .sort("bucket", maintain_order=True)
+            .with_columns((pl.max_horizontal(pl.col("bucket"), pl.lit(aligned.start_ms)) // every_ms * every_ms).alias("bucket"))
+            .group_by("bucket", "venue", maintain_order=True)
+            .agg([pl.col(f).drop_nulls().last().alias(f) for f in fields])
+            .collect()
+        )
+
+    def trade_bars(self, market: MarketLike, interval: str, time_range: TimeRange, venues: Optional[Iterable[str]] = None) -> pl.DataFrame:
+        """OHLCV from the primary venue plus per-venue taker flow and Global CVD on a full grid.
+
+        Columns: ``open/high/low/close`` (primary venue, null in bars without its trades), ``vwap``,
+        ``volume`` (base), ``volume_usd``, ``buy_usd``, ``sell_usd``, ``delta_usd``, ``cvd_usd``,
+        ``trades``, ``whale_buy_usd``, ``whale_sell_usd`` (prints >= ``WHALE_NOTIONAL_USD``),
+        ``leader`` (venue with the largest absolute delta); per venue ``close_<v>``, ``volume_usd_<v>``,
+        ``buy_usd_<v>``, ``sell_usd_<v>``, ``delta_usd_<v>``, ``cvd_usd_<v>``, ``trades_<v>`` and
+        ``delta_share_<v>`` (venue delta / sum of absolute venue deltas). CVD starts at the range start.
+        """
+        m, every_ms, aligned, grid = self._frame_setup(market, interval, time_range, venues)
+        parts = []
+        if OKX in m.legs:
+            parts.append(self.cache.scan("trades", aligned, [(OKX, m.okx_inst)]))
+        if self._external(m):
+            parts.append(self.cache.scan("x_trades", aligned, self._external(m)))
+        per_venue = (
+            pl.concat(parts, how="vertical")
+            .with_columns((pl.col("bucket") // every_ms * every_ms).alias("bucket"))
+            .sort("bucket", "first_ts", maintain_order=True)
+            .group_by("bucket", "venue", maintain_order=True)
+            .agg(
+                pl.col("open").first(),
+                pl.col("high").max(),
+                pl.col("low").min(),
+                pl.col("close").last(),
+                *[pl.col(c).sum() for c in ("qty", "buy_usd", "sell_usd", "whale_buy_usd", "whale_sell_usd", "trades")],
+            )
+            .collect()
+        )
+        fields = ("close", "qty", "buy_usd", "sell_usd", "whale_buy_usd", "whale_sell_usd", "trades")
+        frame = _spread(grid, per_venue, m.venues, fields)
+        primary = per_venue.filter(pl.col("venue") == m.primary).select("bucket", "open", "high", "low")
+        frame = frame.join(primary, on="bucket", how="left")
+        zero = [f"{f}_{v}" for v in m.venues for f in fields if f != "close"]
+        frame = frame.with_columns([pl.col(c).fill_null(0) for c in zero]).with_columns(
+            [(pl.col(f"buy_usd_{v}") + pl.col(f"sell_usd_{v}")).alias(f"volume_usd_{v}") for v in m.venues]
+            + [(pl.col(f"buy_usd_{v}") - pl.col(f"sell_usd_{v}")).alias(f"delta_usd_{v}") for v in m.venues]
+        )
+        deltas = [pl.col(f"delta_usd_{v}") for v in m.venues]
+        abs_total = pl.sum_horizontal([d.abs() for d in deltas])
+        total = lambda name: pl.sum_horizontal([pl.col(f"{name}_{v}") for v in m.venues]).alias(name)
+        frame = (
+            frame.with_columns(
+                pl.col(f"close_{m.primary}").alias("close"),
+                *[total(n) for n in ("qty", "buy_usd", "sell_usd", "whale_buy_usd", "whale_sell_usd", "trades")],
+                *[d.cum_sum().alias(f"cvd_usd_{v}") for v, d in zip(m.venues, deltas)],
+                *[pl.when(abs_total > 0).then(d / abs_total).alias(f"delta_share_{v}") for v, d in zip(m.venues, deltas)],
+                pl.when(abs_total > 0)
+                .then(pl.concat_list([d.abs() for d in deltas]).list.arg_max())
+                .replace_strict(dict(enumerate(m.venues)), default=None, return_dtype=pl.String)
+                .alias("leader"),
+            )
+            .with_columns(
+                (pl.col("buy_usd") + pl.col("sell_usd")).alias("volume_usd"),
+                (pl.col("buy_usd") - pl.col("sell_usd")).alias("delta_usd"),
+            )
+            .with_columns(
+                pl.col("delta_usd").cum_sum().alias("cvd_usd"),
+                pl.when(pl.col("qty") > 0).then(pl.col("volume_usd") / pl.col("qty")).alias("vwap"),
+                pl.col("qty").alias("volume"),
+            )
+        )
+        head = [
+            "open", "high", "low", "close", "vwap", "volume", "volume_usd", "buy_usd", "sell_usd",
+            "delta_usd", "cvd_usd", "trades", "whale_buy_usd", "whale_sell_usd", "leader",
+        ]
+        per = ("close", "volume_usd", "buy_usd", "sell_usd", "delta_usd", "cvd_usd", "trades", "delta_share")
+        return frame.select(_to_time(), *head, *[f"{n}_{v}" for v in m.venues for n in per])
+
+    def liquidation_bars(self, market: MarketLike, interval: str, time_range: TimeRange, venues: Optional[Iterable[str]] = None) -> pl.DataFrame:
+        """Liquidated USD per bar split long/short, per venue and in total.
+
+        Columns: ``liq_long_usd``, ``liq_short_usd``, ``liq_usd``, ``liq_net_usd`` (short minus long;
+        positive means shorts were squeezed), ``liq_count``, ``liq_max_usd`` and per venue
+        ``liq_long_usd_<v>`` / ``liq_short_usd_<v>``.
+        """
+        m, every_ms, aligned, grid = self._frame_setup(market, interval, time_range, venues)
+        long_side = pl.col("side") == "long"
+        per_venue = (
+            self.liquidations(m, aligned)
+            .with_columns((pl.col("ts") // every_ms * every_ms).alias("bucket"))
+            .group_by("bucket", "venue")
+            .agg(
+                pl.col("notional").filter(long_side).sum().alias("liq_long_usd"),
+                pl.col("notional").filter(~long_side).sum().alias("liq_short_usd"),
+                pl.len().cast(pl.Int64).alias("liq_count"),
+                pl.col("notional").max().alias("liq_max_usd"),
+            )
+            .collect()
+        )
+        fields = ("liq_long_usd", "liq_short_usd", "liq_count", "liq_max_usd")
+        frame = _spread(grid, per_venue, m.venues, fields)
+        names = [f"{f}_{v}" for v in m.venues for f in fields]
+        frame = frame.with_columns([pl.col(n).fill_null(0) for n in names]).with_columns(
+            pl.sum_horizontal([pl.col(f"liq_long_usd_{v}") for v in m.venues]).alias("liq_long_usd"),
+            pl.sum_horizontal([pl.col(f"liq_short_usd_{v}") for v in m.venues]).alias("liq_short_usd"),
+            pl.sum_horizontal([pl.col(f"liq_count_{v}") for v in m.venues]).alias("liq_count"),
+            pl.max_horizontal([pl.col(f"liq_max_usd_{v}") for v in m.venues]).alias("liq_max_usd"),
+        ).with_columns(
+            (pl.col("liq_long_usd") + pl.col("liq_short_usd")).alias("liq_usd"),
+            (pl.col("liq_short_usd") - pl.col("liq_long_usd")).alias("liq_net_usd"),
+        )
+        head = ["liq_long_usd", "liq_short_usd", "liq_usd", "liq_net_usd", "liq_count", "liq_max_usd"]
+        per = [f"{n}_{v}" for v in m.venues for n in ("liq_long_usd", "liq_short_usd")]
+        return frame.select(_to_time(), *head, *per)
+
+    def oi_bars(self, market: MarketLike, interval: str, time_range: TimeRange, venues: Optional[Iterable[str]] = None) -> pl.DataFrame:
+        """Open interest at bar close per venue (forward filled) and aggregated.
+
+        ``oi_usd`` sums the venues that have reported so far; ``oi_delta_usd`` sums per-venue changes,
+        so a venue appearing mid-range does not create a fake jump. ``oi_venues`` counts reporters.
+        """
+        m, every_ms, aligned, grid = self._frame_setup(market, interval, time_range, venues)
+        sources = []
+        if OKX in m.legs and m.kind == "swap":
+            sources.append(("open_interest", [(OKX, m.okx_inst)]))
+        sources.append(("x_open_interest", self._external(m)))
+        state = self._state_base(m, aligned, every_ms, sources, ("oi", "oi_usd"))
+        frame = _spread(grid, state, m.venues, ("oi", "oi_usd"))
+        usd = [f"oi_usd_{v}" for v in m.venues]
+        frame = (
+            frame.with_columns([pl.col(f"oi_{v}").forward_fill() for v in m.venues] + [pl.col(c).forward_fill() for c in usd])
+            .with_columns([pl.col(f"oi_usd_{v}").diff().alias(f"oi_delta_usd_{v}") for v in m.venues])
+            .with_columns(
+                pl.when(pl.any_horizontal([pl.col(c).is_not_null() for c in usd])).then(pl.sum_horizontal(usd)).alias("oi_usd"),
+                pl.when(pl.any_horizontal([pl.col(f"oi_delta_usd_{v}").is_not_null() for v in m.venues]))
+                .then(pl.sum_horizontal([f"oi_delta_usd_{v}" for v in m.venues]))
+                .alias("oi_delta_usd"),
+                pl.sum_horizontal([pl.col(c).is_not_null().cast(pl.Int8) for c in usd]).cast(pl.Int8).alias("oi_venues"),
+            )
+        )
+        per = [f"{n}_{v}" for v in m.venues for n in ("oi", "oi_usd", "oi_delta_usd")]
+        return frame.select(_to_time(), "oi_usd", "oi_delta_usd", "oi_venues", *per)
+
+    def ticker_bars(self, market: MarketLike, interval: str, time_range: TimeRange, venues: Optional[Iterable[str]] = None) -> pl.DataFrame:
+        """Mark, index, premium and funding at bar close per venue (forward filled).
+
+        ``premium_bps_<v>`` is ``(mark / index - 1) * 1e4``; ``funding_rate`` averages the venues'
+        current-period predicted rates as each venue publishes them.
+        """
+        m, every_ms, aligned, grid = self._frame_setup(market, interval, time_range, venues)
+        sources = []
+        if OKX in m.legs:
+            sources += [("mark_price", [(OKX, m.okx_inst)]), ("index_price", [(OKX, m.okx_index)])]
+            if m.kind == "swap":
+                sources.append(("funding", [(OKX, m.okx_inst)]))
+        sources.append(("x_ticker", self._external(m)))
+        fields = ("mark_px", "index_px", "funding_rate")
+        state = self._state_base(m, aligned, every_ms, sources, fields)
+        frame = _spread(grid, state, m.venues, fields)
+        frame = frame.with_columns([pl.col(f"{f}_{v}").forward_fill() for v in m.venues for f in fields]).with_columns(
+            [((pl.col(f"mark_px_{v}") / pl.col(f"index_px_{v}") - 1) * 1e4).alias(f"premium_bps_{v}") for v in m.venues]
+            + [pl.mean_horizontal([pl.col(f"funding_rate_{v}") for v in m.venues]).alias("funding_rate")]
+        )
+        per = [f"{n}_{v}" for v in m.venues for n in ("mark_px", "index_px", "premium_bps", "funding_rate")]
+        return frame.select(_to_time(), "funding_rate", *per)
+
+    def news_bars(self, market: MarketLike, interval: str, time_range: TimeRange) -> pl.DataFrame:
+        """Headline counts per bar for the asset (direct + market-wide), by impact and sentiment."""
+        m, every_ms, aligned, grid = self._frame_setup(market, interval, time_range, None)
+        counts = (
+            self.news(aligned, asset=m.base)
+            .with_columns((pl.col("ts") // every_ms * every_ms).alias("bucket"))
+            .group_by("bucket")
+            .agg(
+                pl.len().cast(pl.Int64).alias("news_count"),
+                (pl.col("impact") == "HIGH").sum().cast(pl.Int64).alias("news_high"),
+                (pl.col("sentiment") == "BULLISH").sum().cast(pl.Int64).alias("news_bullish"),
+                (pl.col("sentiment") == "BEARISH").sum().cast(pl.Int64).alias("news_bearish"),
+                (pl.col("scope") == "direct").sum().cast(pl.Int64).alias("news_direct"),
+            )
+        )
+        names = [c for c in counts.columns if c != "bucket"]
+        return grid.join(counts, on="bucket", how="left").with_columns([pl.col(n).fill_null(0) for n in names]).select(_to_time(), *names)
+
+    def bars(
+        self,
+        market: MarketLike,
+        interval: str,
+        time_range: TimeRange,
+        venues: Optional[Iterable[str]] = None,
+        sections: Sequence[str] = BAR_SECTIONS,
+    ) -> pl.DataFrame:
+        """One aligned frame per bar joining the requested ``sections`` of ``BAR_SECTIONS``."""
+        unknown = set(sections) - set(BAR_SECTIONS)
+        if unknown or not sections:
+            raise ValueError(f"Sections must be a non-empty subset of {BAR_SECTIONS}, got {list(sections)}")
+        m = self.market(market, venues)
+        builders = {
+            "trades": lambda: self.trade_bars(m, interval, time_range),
+            "liquidations": lambda: self.liquidation_bars(m, interval, time_range),
+            "oi": lambda: self.oi_bars(m, interval, time_range),
+            "ticker": lambda: self.ticker_bars(m, interval, time_range),
+            "news": lambda: self.news_bars(m, interval, time_range),
+        }
+        frames = [builders[s]() for s in BAR_SECTIONS if s in sections]
+        return reduce(lambda a, b: a.join(b, on="time", how="left"), frames)
+
+    def coverage(self) -> pl.DataFrame:
+        """Per-stream inventory: days, files, size, first/last flush and outages of dense streams."""
+        rows = []
+        for stream in STREAMS:
+            files = self.catalog.files(stream)
+            if not files:
+                continue
+            gaps = self.catalog.gaps(stream) if stream in _DENSE_STREAMS else []
+            rows.append(
+                {
+                    "stream": stream,
+                    "days": len(self.catalog.dates(stream)),
+                    "files": len(files),
+                    "size_mb": round(self.catalog.size_bytes(stream) / 1e6, 1),
+                    "first": self.catalog.first_flush_ms(stream),
+                    "last": self.catalog.last_flush_ms(stream),
+                    "gaps": len(gaps),
+                    "gap_minutes": round(sum(b - a for a, b in gaps) / 60_000, 1),
+                }
+            )
+        if not rows:
+            return pl.DataFrame(schema={"stream": pl.String})
+        return pl.DataFrame(rows).with_columns(_to_time("first").alias("first"), _to_time("last").alias("last"))
