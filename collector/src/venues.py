@@ -1,9 +1,12 @@
 import asyncio
 import json
 import logging
+import os
 import time
+import urllib.parse
 import urllib.request
-from typing import Any, Callable, Dict, List, Optional
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import websockets
 
@@ -12,6 +15,18 @@ logger = logging.getLogger("OKXCollector.Venues")
 BINANCE_WS_URL = "wss://fstream.binance.com/market/stream"
 BINANCE_REST_URL = "https://fapi.binance.com"
 BYBIT_WS_URL = "wss://stream.bybit.com/v5/public/linear"
+BYBIT_REST_URL = "https://api.bybit.com"
+POSITIONING_PERIOD_MS = 300_000
+BINANCE_POSITIONING = [
+    ("global_long_short_account_ratio", "/futures/data/globalLongShortAccountRatio", ["longShortRatio", "longAccount", "shortAccount"]),
+    ("top_trader_account_ratio", "/futures/data/topLongShortAccountRatio", ["longShortRatio", "longAccount", "shortAccount"]),
+    ("top_trader_position_ratio", "/futures/data/topLongShortPositionRatio", ["longShortRatio", "longAccount", "shortAccount"]),
+    ("taker_volume", "/futures/data/takerlongshortRatio", ["buySellRatio", "buyVol", "sellVol"]),
+    ("open_interest_history", "/futures/data/openInterestHist", ["sumOpenInterest", "sumOpenInterestValue"]),
+]
+BYBIT_POSITIONING = [
+    ("account_ratio", "/v5/market/account-ratio", ["buyRatio", "sellRatio"]),
+]
 HTTP_HEADERS = {"User-Agent": "Mozilla/5.0 OKX-Quant-Collector/4.0"}
 THOUSAND_PREFIXED = {"PEPE", "SHIB", "BONK", "FLOKI", "LUNC", "XEC", "SATS", "RATS", "CAT"}
 SUPPORTED_VENUES = ("binance", "bybit")
@@ -69,33 +84,22 @@ class VenueState:
         }
 
 
-class ExternalVenueFeeds:
-    """Binance and Bybit USDT perpetual feeds: trades, mark/index/funding, open interest and liquidations."""
+def http_json(url: str, timeout: float = 10.0) -> Any:
+    with urllib.request.urlopen(urllib.request.Request(url, headers=HTTP_HEADERS), timeout=timeout) as resp:
+        return json.loads(resp.read())
 
-    def __init__(
-        self,
-        sink: Sink,
-        swaps_provider: Callable[[], List[str]],
-        stop_event: asyncio.Event,
-        venues: List[str],
-        oi_poll_sec: float = 10.0,
-        ticker_sample_ms: int = 1000,
-    ):
+
+class FeedBase:
+    """Shared reconnecting WebSocket plumbing for the non-OKX feeds."""
+
+    def __init__(self, sink: Sink, stop_event: asyncio.Event, names: List[str]):
         self.sink = sink
-        self.swaps_provider = swaps_provider
         self.stop_event = stop_event
-        self.venues = [v for v in venues if v in SUPPORTED_VENUES]
-        self.oi_poll_sec = oi_poll_sec
-        self.ticker_sample_ms = ticker_sample_ms
-        self.state: Dict[str, VenueState] = {v: VenueState(v) for v in self.venues}
+        self.state: Dict[str, VenueState] = {n: VenueState(n) for n in names}
         self._sockets: Dict[str, Any] = {}
-        self._binance_mark: Dict[str, float] = {}
-        self._bybit_tickers: Dict[str, Dict[str, Any]] = {}
-        self._bybit_last_ticker_write: Dict[str, int] = {}
-        self._bybit_last_oi: Dict[str, str] = {}
 
     def symbols(self) -> List[str]:
-        return sorted({s for s in (usdt_symbol(i) for i in self.swaps_provider()) if s})
+        raise NotImplementedError
 
     def snapshot(self) -> Dict[str, Any]:
         return {name: st.snapshot() for name, st in self.state.items()}
@@ -113,14 +117,6 @@ class ExternalVenueFeeds:
             await asyncio.wait_for(self.stop_event.wait(), timeout=max(0.0, seconds))
         except asyncio.TimeoutError:
             pass
-
-    def tasks(self) -> List[Any]:
-        coros: List[Any] = []
-        if "binance" in self.venues:
-            coros += [self._run_ws("binance", self._binance_session), self._binance_oi_loop()]
-        if "bybit" in self.venues:
-            coros.append(self._run_ws("bybit", self._bybit_session))
-        return coros
 
     async def _run_ws(self, name: str, session: Callable[[], Any]) -> None:
         state = self.state[name]
@@ -163,6 +159,64 @@ class ExternalVenueFeeds:
             except Exception as exc:
                 state.error(f"handler: {exc}")
                 logger.error(f"[{name.upper()}] handler error: {exc}", exc_info=len(state.errors) <= 2)
+
+
+class ExternalVenueFeeds(FeedBase):
+    """Binance and Bybit USDT perpetual feeds: trades, mark/index/funding, open interest, liquidations and positioning."""
+
+    def __init__(
+        self,
+        sink: Sink,
+        swaps_provider: Callable[[], List[str]],
+        stop_event: asyncio.Event,
+        venues: List[str],
+        oi_poll_sec: float = 10.0,
+        ticker_sample_ms: int = 1000,
+        positioning_interval_sec: float = 300.0,
+        positioning_state_path: Optional[Path] = None,
+    ):
+        self.venues = [v for v in venues if v in SUPPORTED_VENUES]
+        super().__init__(sink, stop_event, self.venues)
+        self.swaps_provider = swaps_provider
+        self.oi_poll_sec = oi_poll_sec
+        self.ticker_sample_ms = ticker_sample_ms
+        self._binance_mark: Dict[str, float] = {}
+        self._bybit_tickers: Dict[str, Dict[str, Any]] = {}
+        self._bybit_last_ticker_write: Dict[str, int] = {}
+        self._bybit_last_oi: Dict[str, str] = {}
+        self.positioning = PositioningPoller(self.venues, positioning_state_path)
+        self.positioning_interval_sec = positioning_interval_sec
+
+    def symbols(self) -> List[str]:
+        return sorted({s for s in (usdt_symbol(i) for i in self.swaps_provider()) if s})
+
+    def snapshot(self) -> Dict[str, Any]:
+        out = super().snapshot()
+        for venue in out.values():
+            venue["positioning_errors"] = self.positioning.errors
+        return out
+
+    def tasks(self) -> List[Any]:
+        coros: List[Any] = []
+        if "binance" in self.venues:
+            coros += [self._run_ws("binance", self._binance_session), self._binance_oi_loop()]
+        if "bybit" in self.venues:
+            coros.append(self._run_ws("bybit", self._bybit_session))
+        if self.venues and self.positioning_interval_sec > 0:
+            coros.append(self._positioning_loop())
+        return coros
+
+    async def _positioning_loop(self) -> None:
+        while not self.stop_event.is_set():
+            try:
+                rows = await asyncio.to_thread(self.positioning.poll, self.symbols(), self.stop_event.is_set)
+                for row in rows:
+                    self.sink("x_positioning", row)
+                if rows:
+                    logger.info(f"[POSITIONING] {len(rows)} new datapoints")
+            except Exception as exc:
+                logger.warning(f"Positioning loop error: {exc}")
+            await self._sleep(self.positioning_interval_sec)
 
     async def _binance_session(self) -> None:
         symbols = [s.lower() for s in self.symbols()]
@@ -346,3 +400,110 @@ class ExternalVenueFeeds:
                 "ts": ts,
                 "local_ts": local_ts,
             })
+
+
+class PositioningPoller:
+    """Binance futures-data and Bybit account-ratio statistics of completed 5-minute periods (long format).
+
+    Rows: ``exchange, symbol, metric, period, ts, field, value, local_ts``; ``ts`` is the period stamp
+    reported by the venue. Already written points are skipped across restarts via ``state_path``.
+    """
+
+    def __init__(
+        self,
+        venues: List[str],
+        state_path: Optional[Path] = None,
+        limit: int = 30,
+        pause_sec: float = 0.3,
+        fetch: Callable[[str], Any] = http_json,
+    ):
+        self.venues = list(venues)
+        self.state_path = state_path
+        self.limit = limit
+        self.pause_sec = pause_sec
+        self.fetch = fetch
+        self.errors = 0
+        self.last_ts: Dict[str, int] = self._load_state()
+
+    def _load_state(self) -> Dict[str, int]:
+        if self.state_path is None:
+            return {}
+        try:
+            with open(self.state_path, "r", encoding="utf-8") as f:
+                return {str(k): int(v) for k, v in json.load(f).items()}
+        except FileNotFoundError:
+            return {}
+        except Exception as exc:
+            logger.warning(f"Positioning state unreadable ({exc}). Starting fresh.")
+            return {}
+
+    def _save_state(self) -> None:
+        if self.state_path is None:
+            return
+        try:
+            tmp = self.state_path.with_name(f"{self.state_path.name}.tmp")
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(self.last_ts, f)
+            os.replace(tmp, self.state_path)
+        except OSError as exc:
+            logger.debug(f"Positioning state write notice: {exc}")
+
+    def jobs(self, symbols: List[str]) -> List[Tuple[str, str, str, List[str], str]]:
+        """(venue, metric, url, fields, symbol) for every venue metric and symbol."""
+        out: List[Tuple[str, str, str, List[str], str]] = []
+        for symbol in symbols:
+            if "binance" in self.venues:
+                query = urllib.parse.urlencode({"symbol": symbol, "period": "5m", "limit": self.limit})
+                out += [("binance", metric, f"{BINANCE_REST_URL}{path}?{query}", fields, symbol) for metric, path, fields in BINANCE_POSITIONING]
+            if "bybit" in self.venues:
+                query = urllib.parse.urlencode({"category": "linear", "symbol": symbol, "period": "5min", "limit": self.limit})
+                out += [("bybit", metric, f"{BYBIT_REST_URL}{path}?{query}", fields, symbol) for metric, path, fields in BYBIT_POSITIONING]
+        return out
+
+    @staticmethod
+    def points(venue: str, payload: Any) -> List[Dict[str, Any]]:
+        if venue == "bybit":
+            if not isinstance(payload, dict) or payload.get("retCode") != 0:
+                raise ValueError(f"Bybit error: {payload.get('retMsg') if isinstance(payload, dict) else payload}")
+            return list((payload.get("result") or {}).get("list") or [])
+        if not isinstance(payload, list):
+            raise ValueError(f"Binance error: {payload}")
+        return payload
+
+    def poll(self, symbols: List[str], stopped: Callable[[], bool] = lambda: False) -> List[Dict[str, Any]]:
+        rows: List[Dict[str, Any]] = []
+        for venue, metric, url, fields, symbol in self.jobs(symbols):
+            if stopped():
+                break
+            key = f"{venue}|{metric}|{symbol}"
+            try:
+                points = self.points(venue, self.fetch(url))
+            except Exception as exc:
+                self.errors += 1
+                logger.warning(f"[POSITIONING] {key} failed: {exc}")
+                time.sleep(self.pause_sec)
+                continue
+            local_ts = int(time.time() * 1000)
+            last = self.last_ts.get(key, 0)
+            newest = last
+            for point in points:
+                ts = _i(point.get("timestamp"))
+                if ts <= last or ts + POSITIONING_PERIOD_MS > local_ts:
+                    continue
+                newest = max(newest, ts)
+                for name in fields:
+                    rows.append({
+                        "exchange": venue,
+                        "symbol": symbol,
+                        "metric": metric,
+                        "period": "5m",
+                        "ts": ts,
+                        "field": name,
+                        "value": _f(point.get(name), float("nan")),
+                        "local_ts": local_ts,
+                    })
+            self.last_ts[key] = newest
+            time.sleep(self.pause_sec)
+        if rows:
+            self._save_state()
+        return rows

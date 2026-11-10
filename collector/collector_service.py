@@ -1,6 +1,7 @@
 import argparse
 import asyncio
 import email.utils
+import html
 import json
 import logging
 import math
@@ -39,6 +40,8 @@ from src.instruments import (
 from src.lock import CollectorLock
 from src.orderbook import L2OrderBookState
 from src.storage import ParquetStorageEngine
+from src.books import ExternalBookFeeds
+from src.spot import SPOT_VENUES, SpotFeeds
 from src.venues import SUPPORTED_VENUES, ExternalVenueFeeds
 
 logger = logging.getLogger("OKXCollector.Service")
@@ -57,6 +60,9 @@ DEFAULT_WS_URL = "wss://ws.okx.com:443/ws/v5/public"
 OKX_REST_BASE = "https://www.okx.com"
 HTTP_HEADERS = {"User-Agent": "Mozilla/5.0 OKX-Quant-Collector/4.0"}
 ATOM_NS = "{http://www.w3.org/2005/Atom}"
+RSS_CONTENT_NS = "{http://purl.org/rss/1.0/modules/content/}"
+HTML_TAG_RE = re.compile(r"<[^>]*>")
+NEWS_SUMMARY_MAX_CHARS = 1500
 SYNC_MARKER_FILENAME = ".synced_through"
 CLOUD_LEDGER_FILENAME = ".cloud_backed_up"
 CLOUD_STATUS_FILENAME = ".cloud_backup_status.json"
@@ -192,6 +198,16 @@ def _iso_to_rfc822(raw: str) -> str:
     return email.utils.format_datetime(dt)
 
 
+def _clean_summary(raw: str, limit: int = NEWS_SUMMARY_MAX_CHARS) -> str:
+    """Feed description -> plain text: tags dropped, entities decoded, whitespace collapsed, length capped."""
+    text = HTML_TAG_RE.sub(" ", raw or "")
+    text = html.unescape(HTML_TAG_RE.sub(" ", html.unescape(text)))
+    text = " ".join(text.split())
+    if len(text) > limit:
+        text = text[:limit].rsplit(" ", 1)[0] + "…"
+    return text
+
+
 def _ms_to_rfc822(ms: int) -> str:
     return email.utils.format_datetime(datetime.fromtimestamp(ms / 1000.0, tz=timezone.utc))
 
@@ -237,6 +253,13 @@ class MultiInstrumentCollector:
         full_book_levels: int = 5000,
         external_venues: Optional[List[str]] = None,
         alerts_config: Path = ALERTS_CONFIG_PATH,
+        x_depth_interval_sec: float = 5.0,
+        x_depth_levels: int = 200,
+        x_book_interval_sec: float = 60.0,
+        x_book_bps: float = 100.0,
+        x_book_min_usd: float = 25_000.0,
+        spot_venues: Optional[List[str]] = None,
+        positioning_interval_sec: float = 300.0,
     ):
         self.data_dir = data_dir
         self.config_path = config_path
@@ -302,6 +325,10 @@ class MultiInstrumentCollector:
             "x_ticker": [],
             "x_open_interest": [],
             "x_liquidations": [],
+            "x_depth": [],
+            "x_book": [],
+            "x_spot_trades": [],
+            "x_positioning": [],
         }
         self.last_flush_ts: Dict[str, float] = {k: now for k in self.buffers}
         self.stream_counts: Dict[str, int] = {k: 0 for k in self.buffers}
@@ -335,11 +362,31 @@ class MultiInstrumentCollector:
         self._rubik_state_file = self.data_dir / ".rubik_seen.json"
         self._load_rubik_state()
 
+        external = list(SUPPORTED_VENUES) if external_venues is None else external_venues
         self.venues = ExternalVenueFeeds(
             sink=self._sink_external,
             swaps_provider=lambda: list(self.swap_instruments),
             stop_event=self._stop_event,
-            venues=list(SUPPORTED_VENUES) if external_venues is None else external_venues,
+            venues=external,
+            positioning_interval_sec=positioning_interval_sec,
+            positioning_state_path=self.data_dir / ".positioning_seen.json",
+        )
+        self.books = ExternalBookFeeds(
+            sink=self._sink_external,
+            swaps_provider=lambda: list(self.swap_instruments),
+            stop_event=self._stop_event,
+            venues=external,
+            depth_interval_sec=x_depth_interval_sec,
+            depth_levels=x_depth_levels,
+            book_interval_sec=x_book_interval_sec,
+            book_bps=x_book_bps,
+            book_min_usd=x_book_min_usd,
+        )
+        self.spot = SpotFeeds(
+            sink=self._sink_external,
+            instruments_provider=lambda: sorted(self.all_instruments),
+            stop_event=self._stop_event,
+            venues=list(SPOT_VENUES) if spot_venues is None else spot_venues,
         )
         self.alerter = TelegramAlerter(alerts_config, self.data_dir / ".alerts_state.json")
 
@@ -781,6 +828,7 @@ class MultiInstrumentCollector:
                     "title": title,
                     "link": (item.findtext("link") or "").strip(),
                     "pub_date": (item.findtext("pubDate") or "").strip(),
+                    "summary": _clean_summary(item.findtext("description") or item.findtext(f"{RSS_CONTENT_NS}encoded") or ""),
                 })
         for entry in root.findall(f".//{ATOM_NS}entry")[:40]:
             title = (entry.findtext(f"{ATOM_NS}title") or "").strip()
@@ -795,6 +843,7 @@ class MultiInstrumentCollector:
                 "title": title,
                 "link": (link_el.get("href", "") if link_el is not None else "").strip(),
                 "pub_date": _iso_to_rfc822(raw_date),
+                "summary": _clean_summary(entry.findtext(f"{ATOM_NS}summary") or entry.findtext(f"{ATOM_NS}content") or ""),
             })
         return items
 
@@ -844,6 +893,7 @@ class MultiInstrumentCollector:
                 continue
             self._remember_news(key)
             row = self._classify_news(item["source"], item["title"], item["link"], item["pub_date"], local_ts)
+            row["summary"] = item.get("summary", "")
             if item.get("impact") == "HIGH":
                 row["impact"] = "HIGH"
             new_items.append(row)
@@ -1071,6 +1121,9 @@ class MultiInstrumentCollector:
 
         if added_swaps or removed_swaps:
             await self.venues.refresh()
+            await self.books.refresh()
+        if added_spot or added_swaps or removed_spot or removed_swaps:
+            await self.spot.refresh()
         if added_spot or added_swaps:
             self._meta_wakeup.set()
         self._write_status_file()
@@ -1340,7 +1393,8 @@ class MultiInstrumentCollector:
             "rubik_errors": self.rubik_errors,
             "full_book_errors": self.full_book_errors,
             "subscription_errors": list(self.subscription_errors),
-            "external_venues": self.venues.snapshot(),
+            "external_venues": {**self.venues.snapshot(), **self.books.snapshot(), **self.spot.snapshot()},
+            "external_book_resyncs": self.books.resyncs,
             "cloud_reauth_due_days": self._cloud_reauth_due_days(),
             "min_free_gb": self.min_free_gb,
             "alerts_enabled": self.alerter.enabled,
@@ -1448,12 +1502,12 @@ class MultiInstrumentCollector:
         self._spawn(self._disk_guard_loop())
         self._spawn(self._meta_loop())
         self._spawn(self._alerts_loop())
-        for coro in self.venues.tasks():
+        for coro in self.venues.tasks() + self.books.tasks() + self.spot.tasks():
             self._spawn(coro)
         self._spawn(asyncio.to_thread(
             self.alerter.send,
             f"START: kolektor uruchomiony. OKX: {len(self.all_instruments)} instrumentów, "
-            f"inne giełdy: {', '.join(self.venues.venues) or 'brak'}.",
+            f"inne giełdy: {', '.join(self.venues.venues) or 'brak'}, spot: {', '.join(self.spot.venues) or 'brak'}.",
         ))
 
         backoff = 1.0
@@ -1568,6 +1622,13 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--full-book-interval", type=float, default=60.0, help="Seconds between REST books-full snapshots of every instrument, 0 disables")
     parser.add_argument("--full-book-levels", type=int, default=5000, help="Levels per side requested from REST books-full (max 5000)")
     parser.add_argument("--external-venues", type=str, default=",".join(SUPPORTED_VENUES), help="Extra perp venues mirrored for every OKX USDT swap (binance,bybit; empty disables)")
+    parser.add_argument("--x-depth-interval", type=float, default=5.0, help="Seconds between Binance/Bybit top-of-book samples (x_depth), 0 disables")
+    parser.add_argument("--x-depth-levels", type=int, default=200, help="Levels per side in x_depth samples")
+    parser.add_argument("--x-book-interval", type=float, default=60.0, help="Seconds between Binance/Bybit wall samples (x_book), 0 disables")
+    parser.add_argument("--x-book-bps", type=float, default=100.0, help="x_book keeps levels within this distance from mid (bps)")
+    parser.add_argument("--x-book-min-usd", type=float, default=25_000.0, help="x_book keeps levels worth at least this many USD")
+    parser.add_argument("--spot-venues", type=str, default=",".join(SPOT_VENUES), help="Spot trade venues (binance,coinbase; empty disables)")
+    parser.add_argument("--positioning-interval", type=float, default=300.0, help="Seconds between Binance/Bybit long-short ratio polls, 0 disables")
     parser.add_argument("--alerts-config", type=Path, default=ALERTS_CONFIG_PATH, help="File with TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID")
     parser.add_argument("--log-level", type=str, default="INFO", help="DEBUG, INFO, WARNING, ERROR")
     return parser.parse_args()
@@ -1625,6 +1686,13 @@ async def main() -> None:
             full_book_levels=args.full_book_levels,
             external_venues=[v.strip().lower() for v in args.external_venues.split(",") if v.strip()],
             alerts_config=args.alerts_config,
+            x_depth_interval_sec=args.x_depth_interval,
+            x_depth_levels=args.x_depth_levels,
+            x_book_interval_sec=args.x_book_interval,
+            x_book_bps=args.x_book_bps,
+            x_book_min_usd=args.x_book_min_usd,
+            spot_venues=[v.strip().lower() for v in args.spot_venues.split(",") if v.strip()],
+            positioning_interval_sec=args.positioning_interval,
         )
         logger.info(
             f"Headless collector started | spot={spot_list} | swaps={swap_list} | dir={data_dir} "

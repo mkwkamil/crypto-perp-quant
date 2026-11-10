@@ -21,9 +21,22 @@ Niezależny pakiet mikroserwisu zbierającego dane rynkowe z giełdy OKX (L2 Ord
 | `x_ticker` | Binance `markPrice@1s`, Bybit `tickers`: mark, index, funding, następny funding | co 1 s | 10 MB |
 | `x_open_interest` | Binance REST co 10 s, Bybit przy każdej zmianie | 10 s / zmiana | 5 MB |
 | `x_liquidations` | Binance `forceOrder` (max 1/s na kontrakt), Bybit `allLiquidation` (wszystkie) | każda likwidacja | <1 MB |
-| `news` | CoinDesk, CoinTelegraph, TheBlock, Decrypt, BitcoinMagazine, CryptoSlate, TheDefiant, Blockworks, Fed, SEC + ogłoszenia OKX (listingi, delistingi, trading updates, wstrzymania wpłat/wypłat). CoinDesk blokuje adresy IP Hetznera (403), więc z serwera działa 9 źródeł RSS | co 60 s | <1 MB |
+| `x_depth` | lokalna księga Binance (`@depth@500ms` + snapshot REST 1000 poziomów) i Bybit (`orderbook.1000`), top 200 poziomów na stronę | co 5 s (`--x-depth-interval`) | ~160 MB |
+| `x_book` | ta sama księga: poziomy w ±100 bps od mida warte ≥ 25 000 USD (najlepszy bid/ask zawsze) | co 60 s (`--x-book-interval`) | ~30 MB |
+| `x_spot_trades` | spot: Binance `aggTrade` (`BTCUSDT`) i Coinbase `matches` (`BTC-USD`) dla walut bazowych instrumentów OKX | każda transakcja | ~45 MB |
+| `x_positioning` | Binance futures-data (global/top account ratio, top position ratio, taker volume, OI hist) i Bybit `account-ratio` | co 5 min, tylko zamknięte okresy 5m | <1 MB |
+| `news` | CoinDesk, CoinTelegraph, TheBlock, Decrypt, BitcoinMagazine, CryptoSlate, TheDefiant, Blockworks, Fed, SEC + ogłoszenia OKX (listingi, delistingi, trading updates, wstrzymania wpłat/wypłat). CoinDesk blokuje adresy IP Hetznera (403), więc z serwera działa 9 źródeł RSS. Kolumna `summary`: opis z RSS/Atom jako czysty tekst (do 1500 znaków, pusty dla ogłoszeń OKX) | co 60 s | <1 MB |
 
-Razem ok. **2,3–2,4 GB/dzień**, czyli ok. **145 GB na 60 dni**. W strumieniach `x_*` kolumna `side` w likwidacjach jest ujednolicona z OKX: `sell` = zlikwidowany long, `buy` = zlikwidowany short (oryginał w `raw_side`). Ilości (`qty`) są w walucie bazowej (dla PEPE/SHIB/BONK w tysiącach, zgodnie z kontraktami `1000PEPEUSDT`). Symbole Binance/Bybit są wyprowadzane automatycznie ze swapów OKX (`BTC-USDT-SWAP` → `BTCUSDT`); wyłączenie: `--external-venues ""`. Poziomy w `orderbook`/`depth` mają format WS `[price, size, "0", orders]`, a w `book_full` format REST `[price, size, orders]`. Rozmiary w swapach są w kontraktach. `rubik` jest w formacie długim: `metric, ccy, instId, period, ts, field, value`.
+Razem ok. **2,5–2,6 GB/dzień**, czyli ok. **155 GB na 60 dni**.
+
+### Księgi Binance i Bybit (`x_depth`, `x_book`)
+
+Wiersz = jedna próbka księgi: `exchange, symbol, ts, local_ts, update_id, book_epoch, best_bid, best_ask, bid_levels, ask_levels, view_bid_px, view_ask_px, exact_bid_px, exact_ask_px, bids, asks`. Poziomy to `[price, qty]` jako tekst, ilości w walucie bazowej (`px × qty` = USD).
+
+- `book_epoch` (ms synchronizacji) zmienia się przy każdej (re)synchronizacji księgi (reconnect, luka w sekwencji `pu`/`u` na Binance, snapshot na Bybit). Poziom, który zniknął między próbkami z różnych epok, nie jest dowodem anulowania.
+- `view_*_px`: zakres cen, który próbka pokrywa (poza nim brak poziomu nic nie znaczy).
+- `exact_*_px`: zakres, w którym księga jest na pewno kompletna. Binance: zakres snapshotu REST z początku epoki (BTC ok. ±15–20 bps); dalej leżą tylko poziomy, które pojawiły się w strumieniu zmian od synchronizacji (usunięcia przychodzą zawsze, więc widoczne poziomy są aktualne, ale starych, nieruszanych zleceń może brakować). Bybit: okno top-1000 (BTC ok. ±25–30 bps).
+- Księga Binance jest przycinana do ±500 bps od mida. W strumieniach `x_*` kolumna `side` w likwidacjach jest ujednolicona z OKX: `sell` = zlikwidowany long, `buy` = zlikwidowany short (oryginał w `raw_side`). Ilości (`qty`) są w walucie bazowej (dla PEPE/SHIB/BONK w tysiącach, zgodnie z kontraktami `1000PEPEUSDT`). Symbole Binance/Bybit są wyprowadzane automatycznie ze swapów OKX (`BTC-USDT-SWAP` → `BTCUSDT`); wyłączenie: `--external-venues ""` (perpy, księgi i positioning), `--spot-venues ""` (spot), `--x-depth-interval 0 --x-book-interval 0` (same księgi), `--positioning-interval 0`. W `x_spot_trades` `side` to zawsze strona agresora (Coinbase podaje stronę makera, kolektor ją odwraca). `x_positioning` ma format długi jak `rubik`: `exchange, symbol, metric, period, ts, field, value`; stan deduplikacji w `data/.positioning_seen.json`. Poziomy w `orderbook`/`depth` mają format WS `[price, size, "0", orders]`, a w `book_full` format REST `[price, size, orders]`. Rozmiary w swapach są w kontraktach. `rubik` jest w formacie długim: `metric, ccy, instId, period, ts, field, value`.
 
 ## Miejsce na dysku i retencja
 

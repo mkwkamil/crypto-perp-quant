@@ -205,6 +205,7 @@ PYARROW_SCHEMAS: Dict[str, pa.Schema] = {
                 pa.field("impact", pa.string(), nullable=False),
                 pa.field("related_symbols", pa.string(), nullable=False),
                 pa.field("link", pa.string(), nullable=False),
+                pa.field("summary", pa.string(), nullable=False),
             ]
         )
     ),
@@ -411,6 +412,7 @@ POLARS_SCHEMAS: Dict[str, pl.Schema] = {
             "impact": pl.String,
             "related_symbols": pl.String,
             "link": pl.String,
+            "summary": pl.String,
         }
     ),
     "depth": pl.Schema(
@@ -529,9 +531,48 @@ EXTERNAL_POLARS_SCHEMAS: Dict[str, pl.Schema] = {
             "local_ts": pl.Int64,
         }
     ),
+    "x_depth": pl.Schema(
+        {
+            "exchange": pl.String,
+            "symbol": pl.String,
+            "ts": pl.Int64,
+            "local_ts": pl.Int64,
+            "update_id": pl.Int64,
+            "book_epoch": pl.Int64,
+            "best_bid": pl.Float64,
+            "best_ask": pl.Float64,
+            "bid_levels": pl.Int64,
+            "ask_levels": pl.Int64,
+            "view_bid_px": pl.Float64,
+            "view_ask_px": pl.Float64,
+            "exact_bid_px": pl.Float64,
+            "exact_ask_px": pl.Float64,
+            "bids": pl.List(pl.List(pl.String)),
+            "asks": pl.List(pl.List(pl.String)),
+        }
+    ),
+    "x_positioning": pl.Schema(
+        {
+            "exchange": pl.String,
+            "symbol": pl.String,
+            "metric": pl.String,
+            "period": pl.String,
+            "ts": pl.Int64,
+            "field": pl.String,
+            "value": pl.Float64,
+            "local_ts": pl.Int64,
+        }
+    ),
 }
+EXTERNAL_POLARS_SCHEMAS["x_book"] = EXTERNAL_POLARS_SCHEMAS["x_depth"]
+EXTERNAL_POLARS_SCHEMAS["x_spot_trades"] = EXTERNAL_POLARS_SCHEMAS["x_trades"]
 
-_ARROW_TYPES = {pl.String: pa.string(), pl.Float64: pa.float64(), pl.Int64: pa.int64()}
+_ARROW_TYPES = {
+    pl.String: pa.string(),
+    pl.Float64: pa.float64(),
+    pl.Int64: pa.int64(),
+    pl.List(pl.List(pl.String)): pa.list_(pa.list_(pa.string())),
+}
 
 for _name, _schema in EXTERNAL_POLARS_SCHEMAS.items():
     POLARS_SCHEMAS[_name] = _schema
@@ -610,6 +651,8 @@ class ParquetStorageEngine:
                     row[k] = 0
                 elif dtype == pl.String:
                     row[k] = ""
+                elif isinstance(dtype, pl.List):
+                    row[k] = []
                 else:
                     row[k] = None
             filtered_records.append(row)

@@ -69,6 +69,10 @@ STREAMS: Dict[str, StreamSpec] = {
         StreamSpec("x_ticker"),
         StreamSpec("x_open_interest"),
         StreamSpec("x_liquidations"),
+        StreamSpec("x_depth"),
+        StreamSpec("x_book"),
+        StreamSpec("x_spot_trades", dedup_keys=("exchange", "symbol", "trade_id")),
+        StreamSpec("x_positioning", max_lag_ms=None, dedup_keys=("exchange", "symbol", "metric", "ts", "field")),
     )
 }
 
