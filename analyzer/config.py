@@ -29,6 +29,7 @@ CONTRACT_VALUES: Dict[str, float] = {
 THOUSAND_PREFIXED = {"PEPE", "SHIB", "BONK", "FLOKI", "LUNC", "XEC", "SATS", "RATS", "CAT"}
 MARKET_WIDE_TAG = "CRYPTO"
 WHALE_NOTIONAL_USD = 100_000.0
+MIN_COVERAGE = 0.8
 
 _UNIT_MS = {"ms": 1, "s": 1_000, "m": 60_000, "h": 3_600_000, "d": 86_400_000, "w": 604_800_000}
 _DURATION_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*(ms|s|m|h|d|w)\s*$", re.IGNORECASE)

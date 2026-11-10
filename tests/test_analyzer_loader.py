@@ -158,6 +158,38 @@ class SyntheticDataset(unittest.TestCase):
         self.assertEqual(empty["volume_usd"].sum(), 0.0)
         self.assertEqual(empty["open"].null_count(), 2)
 
+    def test_quality_flags_coverage_and_closed(self):
+        _write(self.data, "x_ticker", [
+            {"exchange": "binance", "symbol": "BTCUSDT", "mark_px": 100.0, "index_px": 100.0, "funding_rate": 0.0001, "next_funding_ts": T0, "ts": T0 + s * 1_000, "local_ts": T0 + s * 1_000 + 50}
+            for s in range(85)
+        ], 1)
+        _write(self.data, "mark_price", [
+            {"instId": "BTC-USDT-SWAP", "markPx": 100.0, "ts": T0 + s * 1_000, "local_ts": T0 + s * 1_000 + 50} for s in range(80)
+        ], 1)
+        _write(self.data, "x_trades", [_x_trade("binance", 13, 100.0, 1.0, "buy", T0 + 90_000)], 1)
+        bars = self.loader.trade_bars("BTC", "1m", self.tr)
+        self.assertEqual(self.loader.complete_until_ms("BTC"), T0 + 76_000)
+        self.assertEqual(bars["closed"].to_list(), [True, False])
+        self.assertEqual(bars["coverage_okx"].to_list(), [1.0, 1.0])
+        self.assertEqual(bars["coverage_binance"].to_list(), [1.0, 1.0])
+        self.assertAlmostEqual(bars["coverage_bybit"][0], 2 / 60)
+        self.assertEqual(bars["data_ok_okx"].to_list(), [True, True])
+        self.assertEqual(bars["data_ok_bybit"].to_list(), [False, False])
+        self.assertEqual(bars["data_ok"].to_list(), [False, False])
+        without_bybit = self.loader.trade_bars("BTC", "1m", self.tr, venues=["okx", "binance"])
+        self.assertEqual(without_bybit["data_ok"].to_list(), [True, True])
+        seconds = self.loader.trade_bars("BTC", "1s", TimeRange(T0, T0 + 60_000))
+        self.assertTrue(seconds["data_ok_binance"].all())
+
+    def test_price_falls_back_to_other_venue(self):
+        _write(self.data, "x_trades", [_x_trade("binance", 12, 104.0, 1.0, "buy", T0 + 125_000)], 1)
+        bars = self.loader.trade_bars("BTC", "1m", TimeRange(T0, T0 + 3 * MIN))
+        self.assertEqual(bars["price_venue"].to_list(), ["okx", "okx", "binance"])
+        self.assertEqual((bars["open"][2], bars["close"][2]), (104.0, 104.0))
+        self.assertIsNone(bars["close_okx"][2])
+        empty = self.loader.trade_bars("BTC", "1m", TimeRange(T0 - 2 * MIN, T0))
+        self.assertEqual(empty["price_venue"].null_count(), 2)
+
     def test_resolve_range(self):
         tr = self.loader.resolve_range("all", interval="1m")
         self.assertLessEqual(tr.start_ms, T0)

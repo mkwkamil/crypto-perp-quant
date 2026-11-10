@@ -128,7 +128,7 @@ def build_parser() -> argparse.ArgumentParser:
     bars = sub.add_parser("bars", help="Unified multi-venue bars")
     ranged(bars, "5m")
     bars.add_argument("--sections", nargs="+", choices=BAR_SECTIONS, default=list(BAR_SECTIONS))
-    bars.add_argument("--columns", default="time,open,high,low,close,volume_usd,delta_usd,cvd_usd,leader,liq_long_usd,liq_short_usd,oi_usd,funding_rate,news_count")
+    bars.add_argument("--columns", default="time,open,high,low,close,closed,data_ok,volume_usd,delta_usd,cvd_usd,leader,liq_long_usd,liq_short_usd,oi_usd,funding_rate,news_count")
     bars.add_argument("--tail", type=int, default=20)
     bars.add_argument("--out", default=None, help="Write full frame to .parquet or .csv")
 

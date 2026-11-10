@@ -26,7 +26,17 @@ import polars as pl
 
 from .cache import BASE_MS, CACHE_DIR, BaseCache
 from .catalog import DataCatalog, NoDataError, TimeRange
-from .config import DATA_DIR, MARKET_WIDE_TAG, OKX, STREAMS, Market, contract_value, duration_ms, parse_time_ms
+from .config import (
+    DATA_DIR,
+    MARKET_WIDE_TAG,
+    MIN_COVERAGE,
+    OKX,
+    STREAMS,
+    Market,
+    contract_value,
+    duration_ms,
+    parse_time_ms,
+)
 
 logger = logging.getLogger("analyzer.loader")
 
@@ -74,6 +84,7 @@ BAR_SECTIONS = ("trades", "liquidations", "oi", "ticker", "news")
 _MAX_BARS = 2_000_000
 _NEWS_BACKFILL_MS = 60 * 60_000
 _STATE_LOOKBACK_MS = 15 * 60_000
+_HEARTBEAT_WINDOW_MS = 60_000
 _DENSE_STREAMS = ("trades", "x_trades", "orderbook", "x_ticker", "mark_price")
 _ANCHOR_STREAMS = ("trades", "x_trades", "orderbook")
 
@@ -99,12 +110,12 @@ def _to_time(col: str = "bucket") -> pl.Expr:
     return pl.col(col).cast(pl.Datetime("ms")).dt.replace_time_zone("UTC").alias("time")
 
 
-def _spread(grid: pl.DataFrame, long: pl.DataFrame, venues: Sequence[str], fields: Sequence[str]) -> pl.DataFrame:
-    """Long (bucket, venue, fields...) -> wide ``<field>_<venue>`` columns on the grid."""
+def _spread(grid: pl.DataFrame, long: pl.DataFrame, venues: Sequence[str], fields: Sequence[str], key: str = "bucket") -> pl.DataFrame:
+    """Long (key, venue, fields...) -> wide ``<field>_<venue>`` columns on the grid."""
     out = grid
     for v in venues:
-        part = long.filter(pl.col("venue") == v).select("bucket", *[pl.col(f).alias(f"{f}_{v}") for f in fields])
-        out = out.join(part, on="bucket", how="left")
+        part = long.filter(pl.col("venue") == v).select(key, *[pl.col(f).alias(f"{f}_{v}") for f in fields])
+        out = out.join(part, on=key, how="left", maintain_order="left")
     return out
 
 
@@ -382,17 +393,56 @@ class MarketDataLoader:
             .collect()
         )
 
-    def trade_bars(self, market: MarketLike, interval: str, time_range: TimeRange, venues: Optional[Iterable[str]] = None) -> pl.DataFrame:
-        """OHLCV from the primary venue plus per-venue taker flow and Global CVD on a full grid.
+    def complete_until_ms(self, market: MarketLike) -> Optional[int]:
+        """Time up to which every trade and heartbeat stream of the market has been flushed to disk."""
+        m = self.market(market)
+        streams = []
+        if OKX in m.legs:
+            streams += ["trades", "mark_price" if m.kind == "swap" else "index_price"]
+        if self._external(m):
+            streams += ["x_trades", "x_ticker"]
+        stamps = [s for s in (self.catalog.last_flush_ms(x) for x in streams) if s]
+        return min(stamps) if stamps else None
 
-        Columns: ``open/high/low/close`` (primary venue, null in bars without its trades), ``vwap``,
+    def _heartbeat(self, m: Market, aligned: TimeRange, every_ms: int) -> pl.DataFrame:
+        """Seconds per (bar, venue) in which the venue delivered a trade or a ticker sample.
+
+        Tickers arrive about once per second even when nobody trades, so a low count means the
+        feed (or the collector) was down rather than the market being quiet.
+        """
+        sources = []
+        if OKX in m.legs:
+            okx_tick = ("mark_price", m.okx_inst) if m.kind == "swap" else ("index_price", m.okx_index)
+            sources += [("trades", [(OKX, m.okx_inst)]), (okx_tick[0], [(OKX, okx_tick[1])])]
+        if self._external(m):
+            sources += [("x_trades", self._external(m)), ("x_ticker", self._external(m))]
+        parts = [self.cache.scan(kind, aligned, pairs).select("venue", "bucket") for kind, pairs in sources]
+        return (
+            pl.concat(parts, how="vertical")
+            .group_by((pl.col("bucket") // every_ms * every_ms).alias("bar"), "venue")
+            .agg(pl.col("bucket").n_unique().cast(pl.Int64).alias("live_s"))
+            .rename({"bar": "bucket"})
+            .collect()
+        )
+
+    def trade_bars(self, market: MarketLike, interval: str, time_range: TimeRange, venues: Optional[Iterable[str]] = None) -> pl.DataFrame:
+        """OHLCV plus per-venue taker flow, Global CVD and data-quality flags on a full grid.
+
+        Columns: ``open/high/low/close`` (primary venue; when it has no trades in the bar, the first
+        other venue that does, named in ``price_venue``; null only if no venue traded), ``vwap``,
         ``volume`` (base), ``volume_usd``, ``buy_usd``, ``sell_usd``, ``delta_usd``, ``cvd_usd``,
         ``trades``, ``whale_buy_usd``, ``whale_sell_usd`` (prints >= ``WHALE_NOTIONAL_USD``),
         ``leader`` (venue with the largest absolute delta); per venue ``close_<v>``, ``volume_usd_<v>``,
         ``buy_usd_<v>``, ``sell_usd_<v>``, ``delta_usd_<v>``, ``cvd_usd_<v>``, ``trades_<v>`` and
         ``delta_share_<v>`` (venue delta / sum of absolute venue deltas). CVD starts at the range start.
+
+        Quality flags: ``coverage_<v>`` is the share of the bar's elapsed seconds in which the venue
+        delivered data; ``data_ok_<v>`` is ``coverage_<v> >= MIN_COVERAGE`` and ``data_ok`` requires all
+        venues. Zero volume with ``data_ok_<v>`` false means missing data, not a quiet market.
+        ``closed`` is false for bars extending past ``complete_until_ms`` (still being written).
         """
         m, every_ms, aligned, grid = self._frame_setup(market, interval, time_range, venues)
+        complete_until = self.complete_until_ms(m) or aligned.start_ms
         parts = []
         if OKX in m.legs:
             parts.append(self.cache.scan("trades", aligned, [(OKX, m.okx_inst)]))
@@ -412,11 +462,35 @@ class MarketDataLoader:
             )
             .collect()
         )
-        fields = ("close", "qty", "buy_usd", "sell_usd", "whale_buy_usd", "whale_sell_usd", "trades")
-        frame = _spread(grid, per_venue, m.venues, fields)
-        primary = per_venue.filter(pl.col("venue") == m.primary).select("bucket", "open", "high", "low")
-        frame = frame.join(primary, on="bucket", how="left")
-        zero = [f"{f}_{v}" for v in m.venues for f in fields if f != "close"]
+        ohlc = ("open", "high", "low", "close")
+        flows = ("qty", "buy_usd", "sell_usd", "whale_buy_usd", "whale_sell_usd", "trades")
+        frame = _spread(grid, per_venue, m.venues, ohlc + flows)
+        window = max(every_ms, _HEARTBEAT_WINDOW_MS)
+        beats = self._heartbeat(m, aligned.align(window), window).rename({"bucket": "window"})
+        frame = _spread(
+            frame.with_columns((pl.col("bucket") // window * window).alias("window")), beats, m.venues, ("live_s",), key="window"
+        ).drop("window")
+        price_order = [m.primary] + [v for v in m.venues if v != m.primary]
+        source = pl.lit(None, dtype=pl.String)
+        for v in reversed(price_order):
+            source = pl.when(pl.col(f"close_{v}").is_not_null()).then(pl.lit(v)).otherwise(source)
+        window = max(every_ms, _HEARTBEAT_WINDOW_MS)
+        window_start = pl.col("bucket") // window * window
+        elapsed_s = (pl.min_horizontal(window_start + window, pl.lit(complete_until)) - window_start).clip(0, window) / BASE_MS
+        frame = frame.with_columns(
+            *[pl.coalesce([pl.col(f"{f}_{v}") for v in price_order]).alias(f) for f in ohlc],
+            source.alias("price_venue"),
+            ((pl.col("bucket") + every_ms) <= complete_until).alias("closed"),
+            *[
+                pl.when(elapsed_s > 0)
+                .then((pl.col(f"live_s_{v}").fill_null(0) / elapsed_s).clip(0.0, 1.0))
+                .alias(f"coverage_{v}")
+                for v in m.venues
+            ],
+        ).with_columns(
+            *[pl.col(f"coverage_{v}").fill_null(0.0).ge(MIN_COVERAGE).alias(f"data_ok_{v}") for v in m.venues],
+        ).with_columns(pl.all_horizontal([pl.col(f"data_ok_{v}") for v in m.venues]).alias("data_ok"))
+        zero = [f"{f}_{v}" for v in m.venues for f in flows]
         frame = frame.with_columns([pl.col(c).fill_null(0) for c in zero]).with_columns(
             [(pl.col(f"buy_usd_{v}") + pl.col(f"sell_usd_{v}")).alias(f"volume_usd_{v}") for v in m.venues]
             + [(pl.col(f"buy_usd_{v}") - pl.col(f"sell_usd_{v}")).alias(f"delta_usd_{v}") for v in m.venues]
@@ -426,7 +500,6 @@ class MarketDataLoader:
         total = lambda name: pl.sum_horizontal([pl.col(f"{name}_{v}") for v in m.venues]).alias(name)
         frame = (
             frame.with_columns(
-                pl.col(f"close_{m.primary}").alias("close"),
                 *[total(n) for n in ("qty", "buy_usd", "sell_usd", "whale_buy_usd", "whale_sell_usd", "trades")],
                 *[d.cum_sum().alias(f"cvd_usd_{v}") for v, d in zip(m.venues, deltas)],
                 *[pl.when(abs_total > 0).then(d / abs_total).alias(f"delta_share_{v}") for v, d in zip(m.venues, deltas)],
@@ -446,10 +519,10 @@ class MarketDataLoader:
             )
         )
         head = [
-            "open", "high", "low", "close", "vwap", "volume", "volume_usd", "buy_usd", "sell_usd",
-            "delta_usd", "cvd_usd", "trades", "whale_buy_usd", "whale_sell_usd", "leader",
+            "open", "high", "low", "close", "price_venue", "closed", "data_ok", "vwap", "volume", "volume_usd",
+            "buy_usd", "sell_usd", "delta_usd", "cvd_usd", "trades", "whale_buy_usd", "whale_sell_usd", "leader",
         ]
-        per = ("close", "volume_usd", "buy_usd", "sell_usd", "delta_usd", "cvd_usd", "trades", "delta_share")
+        per = ("close", "volume_usd", "buy_usd", "sell_usd", "delta_usd", "cvd_usd", "trades", "delta_share", "coverage", "data_ok")
         return frame.select(_to_time(), *head, *[f"{n}_{v}" for v in m.venues for n in per])
 
     def liquidation_bars(self, market: MarketLike, interval: str, time_range: TimeRange, venues: Optional[Iterable[str]] = None) -> pl.DataFrame:
@@ -556,7 +629,7 @@ class MarketDataLoader:
             )
         )
         names = [c for c in counts.columns if c != "bucket"]
-        return grid.join(counts, on="bucket", how="left").with_columns([pl.col(n).fill_null(0) for n in names]).select(_to_time(), *names)
+        return grid.join(counts, on="bucket", how="left", maintain_order="left").with_columns([pl.col(n).fill_null(0) for n in names]).select(_to_time(), *names)
 
     def bars(
         self,
@@ -579,7 +652,7 @@ class MarketDataLoader:
             "news": lambda: self.news_bars(m, interval, time_range),
         }
         frames = [builders[s]() for s in BAR_SECTIONS if s in sections]
-        return reduce(lambda a, b: a.join(b, on="time", how="left"), frames)
+        return reduce(lambda a, b: a.join(b, on="time", how="left", maintain_order="left"), frames)
 
     def coverage(self) -> pl.DataFrame:
         """Per-stream inventory: days, files, size, first/last flush and outages of dense streams."""

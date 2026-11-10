@@ -96,20 +96,25 @@ Etap 1 (gotowy): zunifikowana warstwa danych OKX + Binance + Bybit w Polars. Wsz
 zakresy względne (`--start 6h`) liczone są od najnowszego zsynchronizowanego rekordu, nie od zegara.
 
 **Model rynku:** `BTC` (= `BTC-USDT-SWAP`) łączy trzy nogi: OKX `BTC-USDT-SWAP`, Binance `BTCUSDT`, Bybit `BTCUSDT`
-(dla PEPE/SHIB/BONK… symbol `1000XUSDT`). Spot `BTC-USDC` to tylko OKX. Ceny OHLC pochodzą z OKX, przepływ z wszystkich giełd.
+(dla PEPE/SHIB/BONK… symbol `1000XUSDT`). Spot `BTC-USDC` to tylko OKX. Ceny OHLC pochodzą z OKX (gdy OKX nie miał transakcji w świecy — z Binance/Bybit, źródło w `price_venue`), przepływ z wszystkich giełd.
 
 **Jedna ramka na świecę** (`loader.bars`, interwał dowolny ≥ 1 s: 1m / 5m / 15m / 1h …), kolumny z sufiksem `_okx` / `_binance` / `_bybit` są per giełda, bez sufiksu globalne:
 
 | Sekcja | Kolumny |
 | --- | --- |
-| `trades` | `open/high/low/close`, `vwap`, `volume`, `volume_usd`, `buy_usd`, `sell_usd`, `delta_usd`, **`cvd_usd` (Global CVD)**, `whale_buy_usd`/`whale_sell_usd` (≥ 100k USD), `leader`, per giełda `delta_usd_*`, `cvd_usd_*`, `delta_share_*`, `close_*` |
+| `trades` | `open/high/low/close`, `price_venue`, `closed`, `data_ok`, `vwap`, `volume`, `volume_usd`, `buy_usd`, `sell_usd`, `delta_usd`, **`cvd_usd` (Global CVD)**, `whale_buy_usd`/`whale_sell_usd` (≥ 100k USD), `leader`, per giełda `delta_usd_*`, `cvd_usd_*`, `delta_share_*`, `close_*`, `coverage_*`, `data_ok_*` |
 | `liquidations` | `liq_long_usd`, `liq_short_usd`, `liq_usd`, `liq_net_usd` (shorty − longi), `liq_count`, `liq_max_usd`, per giełda long/short |
 | `oi` | `oi_usd` (suma giełd), `oi_delta_usd` (bez sztucznych skoków), `oi_venues`, per giełda `oi_*`, `oi_usd_*` |
 | `ticker` | `funding_rate` (średnia), per giełda `mark_px_*`, `index_px_*`, `premium_bps_*`, `funding_rate_*` |
 | `news` | `news_count`, `news_high`, `news_bullish`, `news_bearish`, `news_direct` |
 
 Konwencje: rozmiary w walucie bazowej (kontrakty OKX × ctVal), notional w USD, `delta = kupno taker − sprzedaż taker`,
-CVD kumulowane od początku zakresu, `time` = otwarcie świecy (UTC). Binance publikuje maks. 1 likwidację/s na symbol, więc jego likwidacje to dolna granica.
+CVD kumulowane od początku zakresu, `time` = otwarcie świecy (UTC).
+
+Jakość danych: `coverage_<giełda>` to odsetek sekund (w oknie min. 1 min), w których giełda dostarczyła transakcję lub ticker
+(tickery płyną co ~1 s także bez handlu). `data_ok_<giełda>` = pokrycie ≥ 80%, `data_ok` = wszystkie giełdy OK — zerowy wolumen przy
+`data_ok = false` oznacza brak danych (awaria feedu/kolektora), a nie cichy rynek. `closed = false` oznacza świecę jeszcze niezapisaną do końca
+(ostatnia świeca zakresu); analizy sygnałów powinny ją pomijać. Binance publikuje maks. 1 likwidację/s na symbol, więc jego likwidacje to dolna granica.
 
 **Wydajność:** przy pierwszym użyciu każdy dzień jest jednorazowo agregowany do sekundowych świec bazowych w `.cache/analyzer/`
 (~10 MB/dobę, ~2 s/dobę). Jeden plik na dzień zamiast ~1400; cache przebudowuje się sam po `./sync_data.sh`. Wynik jest identyczny jak z surowych danych
