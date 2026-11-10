@@ -23,8 +23,9 @@ from .config import OKX, PROJECT_ROOT, WHALE_NOTIONAL_USD, contract_value
 
 logger = logging.getLogger("analyzer.cache")
 
-CACHE_VERSION = 2
+CACHE_VERSION = 3
 BASE_MS = 1_000
+BOOK_FLOOR_USD = 250_000.0
 CACHE_DIR = Path(os.environ.get("OKX_CACHE_DIR", PROJECT_ROOT / ".cache" / "analyzer"))
 
 TRADE_BASE_SCHEMA = {
@@ -58,6 +59,24 @@ OI_BASE_SCHEMA = {
     "oi": pl.Float64,
     "oi_usd": pl.Float64,
 }
+BOOK_LEVEL_SCHEMA = {
+    "venue": pl.String,
+    "symbol": pl.String,
+    "ts": pl.Int64,
+    "side": pl.String,
+    "px": pl.Float64,
+    "size": pl.Float64,
+    "usd": pl.Float64,
+}
+BOOK_VIEW_SCHEMA = {
+    "venue": pl.String,
+    "symbol": pl.String,
+    "ts": pl.Int64,
+    "best_bid": pl.Float64,
+    "best_ask": pl.Float64,
+    "bid_far": pl.Float64,
+    "ask_far": pl.Float64,
+}
 
 
 def _select(lf: pl.LazyFrame, schema: Dict[str, pl.DataType]) -> pl.LazyFrame:
@@ -66,28 +85,42 @@ def _select(lf: pl.LazyFrame, schema: Dict[str, pl.DataType]) -> pl.LazyFrame:
 
 
 def _trade_base(prints: pl.LazyFrame) -> pl.LazyFrame:
-    """``prints`` has venue, symbol, ts, px, qty, side (taker)."""
+    """``prints`` has venue, symbol, ts, px, qty, side (taker).
+
+    Whale flow is measured on taker prints (fills sharing millisecond, side and price), which is how
+    Binance ``aggTrade`` and OKX ``trades`` already report them; Bybit sends every maker fill, so
+    without this step a single large Bybit order would never cross the whale threshold.
+    """
     notional = pl.col("px") * pl.col("qty")
     buy = pl.col("side") == "buy"
-    whale = notional >= WHALE_NOTIONAL_USD
-    return (
+    clean = (
         prints.filter((pl.col("px") > 0) & (pl.col("qty") > 0))
         .sort("ts", maintain_order=True)
         .with_columns((pl.col("ts") // BASE_MS * BASE_MS).alias("bucket"))
+    )
+    flow = clean.group_by("venue", "symbol", "bucket").agg(
+        pl.col("ts").min().alias("first_ts"),
+        pl.col("px").first().alias("open"),
+        pl.col("px").max().alias("high"),
+        pl.col("px").min().alias("low"),
+        pl.col("px").last().alias("close"),
+        pl.col("qty").sum().alias("qty"),
+        notional.filter(buy).sum().alias("buy_usd"),
+        notional.filter(~buy).sum().alias("sell_usd"),
+        pl.len().cast(pl.Int64).alias("trades"),
+    )
+    whales = (
+        clean.group_by("venue", "symbol", "bucket", "ts", "side", "px")
+        .agg(notional.sum().alias("print_usd"))
+        .filter(pl.col("print_usd") >= WHALE_NOTIONAL_USD)
         .group_by("venue", "symbol", "bucket")
         .agg(
-            pl.col("ts").min().alias("first_ts"),
-            pl.col("px").first().alias("open"),
-            pl.col("px").max().alias("high"),
-            pl.col("px").min().alias("low"),
-            pl.col("px").last().alias("close"),
-            pl.col("qty").sum().alias("qty"),
-            notional.filter(buy).sum().alias("buy_usd"),
-            notional.filter(~buy).sum().alias("sell_usd"),
-            notional.filter(buy & whale).sum().alias("whale_buy_usd"),
-            notional.filter(~buy & whale).sum().alias("whale_sell_usd"),
-            pl.len().cast(pl.Int64).alias("trades"),
+            pl.col("print_usd").filter(pl.col("side") == "buy").sum().alias("whale_buy_usd"),
+            pl.col("print_usd").filter(pl.col("side") != "buy").sum().alias("whale_sell_usd"),
         )
+    )
+    return flow.join(whales, on=["venue", "symbol", "bucket"], how="left").with_columns(
+        pl.col("whale_buy_usd").fill_null(0.0), pl.col("whale_sell_usd").fill_null(0.0)
     )
 
 
@@ -158,11 +191,73 @@ def _build_x_oi(catalog: DataCatalog, files: List[DataFile]) -> pl.LazyFrame:
     return _select(_last_base(samples, ("oi", "oi_usd")), OI_BASE_SCHEMA)
 
 
+def _contract_map(catalog: DataCatalog, raw: pl.LazyFrame) -> Dict[str, float]:
+    insts = raw.select(pl.col("instId").unique()).collect().to_series().drop_nulls().to_list()
+    return {i: contract_value(i, catalog.data_dir) for i in insts}
+
+
+def _book_levels_builder(chunk_files: int = 60) -> Callable[[DataCatalog, List[DataFile]], pl.LazyFrame]:
+    """Order book levels worth at least ``BOOK_FLOOR_USD`` from L2 snapshots (``[px, sz, ...]`` strings).
+
+    Snapshots are exploded in file chunks to bound memory: a day of ``depth`` holds ~80M levels.
+    """
+
+    def build(catalog: DataCatalog, files: List[DataFile]) -> pl.LazyFrame:
+        parts = []
+        for i in range(0, len(files), chunk_files):
+            raw = catalog.scan_files(files[i : i + chunk_files], ["instId", "ts", "bids", "asks"])
+            ct = _contract_map(catalog, raw)
+            levels = (
+                raw.unpivot(index=["instId", "ts"], on=["bids", "asks"], variable_name="book", value_name="level")
+                .explode("level")
+                .select(
+                    pl.lit(OKX).alias("venue"),
+                    pl.col("instId").alias("symbol"),
+                    "ts",
+                    pl.when(pl.col("book") == "bids").then(pl.lit("bid")).otherwise(pl.lit("ask")).alias("side"),
+                    pl.col("level").list.get(0, null_on_oob=True).cast(pl.Float64, strict=False).alias("px"),
+                    (
+                        pl.col("level").list.get(1, null_on_oob=True).cast(pl.Float64, strict=False)
+                        * pl.col("instId").replace_strict(ct, default=1.0, return_dtype=pl.Float64)
+                    ).alias("size"),
+                )
+                .with_columns((pl.col("px") * pl.col("size")).alias("usd"))
+                .filter(pl.col("usd") >= BOOK_FLOOR_USD)
+            )
+            parts.append(levels.collect())
+        if not parts:
+            return pl.LazyFrame(schema=BOOK_LEVEL_SCHEMA)
+        return _select(pl.concat(parts, how="vertical").lazy(), BOOK_LEVEL_SCHEMA)
+
+    return build
+
+
+def _edge_px(book: str, deepest: bool) -> pl.Expr:
+    level = pl.col(book).list.last() if deepest else pl.col(book).list.first()
+    return level.list.get(0, null_on_oob=True).cast(pl.Float64, strict=False)
+
+
+def _build_book_views(catalog: DataCatalog, files: List[DataFile]) -> pl.LazyFrame:
+    """Per snapshot: best quotes and the deepest visible price on each side (the view window)."""
+    raw = catalog.scan_files(files, ["instId", "ts", "bids", "asks"])
+    views = raw.select(
+        pl.lit(OKX).alias("venue"),
+        pl.col("instId").alias("symbol"),
+        "ts",
+        _edge_px("bids", False).alias("best_bid"),
+        _edge_px("asks", False).alias("best_ask"),
+        _edge_px("bids", True).alias("bid_far"),
+        _edge_px("asks", True).alias("ask_far"),
+    )
+    return _select(views.filter(pl.col("best_bid").is_not_null() & pl.col("best_ask").is_not_null()), BOOK_VIEW_SCHEMA)
+
+
 @dataclass(frozen=True)
 class BaseKind:
     stream: str
     schema: Dict[str, pl.DataType]
     build: Callable[[DataCatalog, List[DataFile]], pl.LazyFrame]
+    time_col: str = "bucket"
 
 
 BASE_KINDS: Dict[str, BaseKind] = {
@@ -174,7 +269,12 @@ BASE_KINDS: Dict[str, BaseKind] = {
     "x_ticker": BaseKind("x_ticker", TICKER_BASE_SCHEMA, _build_x_ticker),
     "open_interest": BaseKind("open_interest", OI_BASE_SCHEMA, _build_okx_oi),
     "x_open_interest": BaseKind("x_open_interest", OI_BASE_SCHEMA, _build_x_oi),
+    "depth_levels": BaseKind("depth", BOOK_LEVEL_SCHEMA, _book_levels_builder(), "ts"),
+    "depth_views": BaseKind("depth", BOOK_VIEW_SCHEMA, _build_book_views, "ts"),
+    "book_full_levels": BaseKind("book_full", BOOK_LEVEL_SCHEMA, _book_levels_builder(30), "ts"),
+    "book_full_views": BaseKind("book_full", BOOK_VIEW_SCHEMA, _build_book_views, "ts"),
 }
+BAR_KINDS = ("trades", "x_trades", "mark_price", "index_price", "funding", "x_ticker", "open_interest", "x_open_interest")
 
 
 class BaseCache:
@@ -209,7 +309,7 @@ class BaseCache:
             if target.exists():
                 return target
             folder.mkdir(parents=True, exist_ok=True)
-            frame = spec.build(self.catalog, files).sort("venue", "symbol", "bucket").collect()
+            frame = spec.build(self.catalog, files).sort("venue", "symbol", spec.time_col).collect()
             tmp = target.with_suffix(".tmp")
             frame.write_parquet(tmp, compression="zstd", statistics=True, row_group_size=128_000)
             os.replace(tmp, target)
@@ -220,7 +320,7 @@ class BaseCache:
         return target
 
     def scan(self, kind: str, time_range: TimeRange, pairs: List[Tuple[str, str]]) -> pl.LazyFrame:
-        """Base rows of ``kind`` for the given (venue, symbol) pairs with ``bucket`` inside the range."""
+        """Rows of ``kind`` for the given (venue, symbol) pairs with the kind's time column inside the range."""
         spec = BASE_KINDS[kind]
         if not pairs:
             return pl.LazyFrame(schema=spec.schema)
@@ -239,12 +339,12 @@ class BaseCache:
         for venue, symbol in pairs:
             term = (pl.col("venue") == venue) & (pl.col("symbol") == symbol)
             condition = term if condition is None else condition | term
-        return lf.filter(condition & pl.col("bucket").is_between(time_range.start_ms, time_range.end_ms, closed="left"))
+        return lf.filter(condition & pl.col(spec.time_col).is_between(time_range.start_ms, time_range.end_ms, closed="left"))
 
     def warm(self, kinds: Optional[List[str]] = None) -> List[Tuple[str, str, Optional[Path]]]:
         """Build every missing or stale partition; returns (kind, date, path) triples."""
         out = []
-        for kind in kinds or list(BASE_KINDS):
+        for kind in kinds or list(BAR_KINDS):
             for date in self.catalog.dates(BASE_KINDS[kind].stream):
                 out.append((kind, date, self.path(kind, date)))
         return out

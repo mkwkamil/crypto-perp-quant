@@ -24,7 +24,7 @@ from typing import Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
 import polars as pl
 
-from .cache import BASE_MS, CACHE_DIR, BaseCache
+from .cache import BASE_MS, BOOK_FLOOR_USD, CACHE_DIR, BaseCache
 from .catalog import DataCatalog, NoDataError, TimeRange
 from .config import (
     DATA_DIR,
@@ -652,7 +652,45 @@ class MarketDataLoader:
             "news": lambda: self.news_bars(m, interval, time_range),
         }
         frames = [builders[s]() for s in BAR_SECTIONS if s in sections]
-        return reduce(lambda a, b: a.join(b, on="time", how="left", maintain_order="left"), frames)
+        frame = reduce(lambda a, b: a.join(b, on="time", how="left", maintain_order="left"), frames)
+        weighted = [v for v in m.venues if f"funding_rate_{v}" in frame.columns and f"oi_usd_{v}" in frame.columns]
+        if weighted:
+            reported = [pl.col(f"funding_rate_{v}").is_not_null() & pl.col(f"oi_usd_{v}").is_not_null() for v in weighted]
+            weight = pl.sum_horizontal([pl.when(r).then(pl.col(f"oi_usd_{v}")) for v, r in zip(weighted, reported)])
+            value = pl.sum_horizontal([pl.when(r).then(pl.col(f"funding_rate_{v}") * pl.col(f"oi_usd_{v}")) for v, r in zip(weighted, reported)])
+            frame = frame.with_columns(pl.when(weight > 0).then(value / weight).alias("funding_rate_oiw"))
+        return frame
+
+    def book_levels(self, market: MarketLike, time_range: TimeRange, source: str = "depth", min_usd: float = BOOK_FLOOR_USD) -> pl.DataFrame:
+        """OKX order book levels worth at least ``min_usd`` (cached floor ``BOOK_FLOOR_USD``).
+
+        ``source`` is ``depth`` (400 levels every 5 s) or ``book_full`` (5000 levels every 60 s).
+        Columns: ts, side (bid/ask), px, size (base), usd.
+        """
+        if source not in ("depth", "book_full"):
+            raise ValueError("source must be 'depth' or 'book_full'")
+        if min_usd < BOOK_FLOOR_USD:
+            raise ValueError(f"min_usd below the cached floor {BOOK_FLOOR_USD:,.0f} USD")
+        m = self.market(market, [OKX])
+        return (
+            self.cache.scan(f"{source}_levels", time_range, [(OKX, m.okx_inst)])
+            .filter(pl.col("usd") >= min_usd)
+            .select("ts", "side", "px", "size", "usd")
+            .sort("ts", "side", "px")
+            .collect()
+        )
+
+    def book_views(self, market: MarketLike, time_range: TimeRange, source: str = "depth") -> pl.DataFrame:
+        """Per OKX snapshot: best bid/ask and the deepest visible price per side (``bid_far``/``ask_far``)."""
+        if source not in ("depth", "book_full"):
+            raise ValueError("source must be 'depth' or 'book_full'")
+        m = self.market(market, [OKX])
+        return (
+            self.cache.scan(f"{source}_views", time_range, [(OKX, m.okx_inst)])
+            .select("ts", "best_bid", "best_ask", "bid_far", "ask_far")
+            .sort("ts")
+            .collect()
+        )
 
     def coverage(self) -> pl.DataFrame:
         """Per-stream inventory: days, files, size, first/last flush and outages of dense streams."""

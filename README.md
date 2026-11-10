@@ -102,10 +102,10 @@ zakresy względne (`--start 6h`) liczone są od najnowszego zsynchronizowanego r
 
 | Sekcja | Kolumny |
 | --- | --- |
-| `trades` | `open/high/low/close`, `price_venue`, `closed`, `data_ok`, `vwap`, `volume`, `volume_usd`, `buy_usd`, `sell_usd`, `delta_usd`, **`cvd_usd` (Global CVD)**, `whale_buy_usd`/`whale_sell_usd` (≥ 100k USD), `leader`, per giełda `delta_usd_*`, `cvd_usd_*`, `delta_share_*`, `close_*`, `coverage_*`, `data_ok_*` |
+| `trades` | `open/high/low/close`, `price_venue`, `closed`, `data_ok`, `vwap`, `volume`, `volume_usd`, `buy_usd`, `sell_usd`, `delta_usd`, **`cvd_usd` (Global CVD)**, `whale_buy_usd`/`whale_sell_usd`, `leader`, per giełda `delta_usd_*`, `cvd_usd_*`, `delta_share_*`, `close_*`, `coverage_*`, `data_ok_*` |
 | `liquidations` | `liq_long_usd`, `liq_short_usd`, `liq_usd`, `liq_net_usd` (shorty − longi), `liq_count`, `liq_max_usd`, per giełda long/short |
 | `oi` | `oi_usd` (suma giełd), `oi_delta_usd` (bez sztucznych skoków), `oi_venues`, per giełda `oi_*`, `oi_usd_*` |
-| `ticker` | `funding_rate` (średnia), per giełda `mark_px_*`, `index_px_*`, `premium_bps_*`, `funding_rate_*` |
+| `ticker` | `funding_rate` (średnia), `funding_rate_oiw` (ważona OI giełd raportujących oba), per giełda `mark_px_*`, `index_px_*`, `premium_bps_*`, `funding_rate_*` |
 | `news` | `news_count`, `news_high`, `news_bullish`, `news_bearish`, `news_direct` |
 
 Konwencje: rozmiary w walucie bazowej (kontrakty OKX × ctVal), notional w USD, `delta = kupno taker − sprzedaż taker`,
@@ -115,6 +115,8 @@ Jakość danych: `coverage_<giełda>` to odsetek sekund (w oknie min. 1 min), w 
 (tickery płyną co ~1 s także bez handlu). `data_ok_<giełda>` = pokrycie ≥ 80%, `data_ok` = wszystkie giełdy OK — zerowy wolumen przy
 `data_ok = false` oznacza brak danych (awaria feedu/kolektora), a nie cichy rynek. `closed = false` oznacza świecę jeszcze niezapisaną do końca
 (ostatnia świeca zakresu); analizy sygnałów powinny ją pomijać. Binance publikuje maks. 1 likwidację/s na symbol, więc jego likwidacje to dolna granica.
+Wieloryb = jeden print takera ≥ 100k USD; fille tego samego zlecenia (ta sama giełda, symbol, ms, strona, cena) są sumowane,
+dzięki czemu per-fill Bybit jest porównywalny z aggTrade Binance i transakcjami OKX.
 
 **Wydajność:** przy pierwszym użyciu każdy dzień jest jednorazowo agregowany do sekundowych świec bazowych w `.cache/analyzer/`
 (~10 MB/dobę, ~2 s/dobę). Jeden plik na dzień zamiast ~1400; cache przebudowuje się sam po `./sync_data.sh`. Wynik jest identyczny jak z surowych danych
@@ -140,9 +142,54 @@ liq = loader.liquidations("SOL", tr).collect()            # pojedyncze likwidacj
 ticks = loader.trades("BTC", loader.resolve_range("10m")).collect()  # surowe printy 3 giełd
 ```
 
+#### Etap 2: wskaźniki instytucjonalne (`analyzer/features.py`)
+
+**Ściany płynności L2** (`FeatureEngine.walls`, księga OKX): poziom ≥ 1.5M USD (`WallConfig.min_usd`) śledzony łącznie w `depth`
+(400 poziomów co 5 s, blisko ceny) i `book_full` (5000 poziomów co 60 s, ±1% dla BTC). Ściana żyje, dopóki każdy snapshot
+widzący jej cenę pokazuje ≥ 50% progu; kończy ją pierwszy snapshot, w którym jej brak. Wykonania to transakcje OKX dokładnie po cenie ściany
+ze stroną takera uderzającą w ścianę. Los (`status`):
+
+| Status | Znaczenie |
+| --- | --- |
+| `ABSORBED` | ≥ 25% wartości zrealizowane po cenie ściany, cena nie przebiła poziomu (potencjalny pivot/odbicie) |
+| `BROKEN` | ≥ 25% zrealizowane i cena przeszła ≥ 2 bps przez poziom w ciągu 60 s (przebicie z impetem) |
+| `FADED_AT_TOUCH` | cena dotknęła ściany, a ta zniknęła prawie bez realizacji |
+| `SPOOFED` | ściana wycofana, gdy cena zbliżyła się na ≤ 5 bps (pułapka na retail) |
+| `CANCELLED` | wycofana daleko od ceny (brak sygnału — ok. 93% przypadków dla BTC) |
+| `ACTIVE` / `OUT_OF_VIEW` | stoi do końca danych / cena odjechała poza zasięg snapshotów |
+
+Kolumny m.in.: `px`, `role` (support/resistance), `start_ts`/`end_ts`, `duration_s`, `peak_usd`, `sources`, `min_distance_bps`,
+`executed_usd`, `fill_ratio` (> 1 = iceberg odnawiany), `reaction_1m_bps`/`reaction_5m_bps` (ruch po zniknięciu ściany, dodatni = w kierunku obrony).
+
+**Mapowanie newsów** (`news_events`): newsy HIGH/MEDIUM + BULLISH/BEARISH (konfigurowalne `NewsConfig`) przypięte do świecy publikacji
+(`bar_time`, kotwica `ts_pub`, opcjonalnie `seen`), z `drift_<h>_bps` / `aligned_<h>_bps` (w kierunku sentymentu) dla 5m/15m/1h/4h,
+Global CVD po newsie (`cvd_<h>_usd`), `volume_ratio_15m` (wolumen 15 min po newsie / średnie 15 min z godziny przed), `reaction` (`WITH_SENTIMENT` / `AGAINST_SENTIMENT` / `FLAT` < 10 bps)
+i `data_ok` (czy CVD obejmuje wszystkie giełdy). Newsy z historii feedów (backfill) są domyślnie pomijane.
+
+**Dywergencje CVD** (`cvd_divergences`): pivoty potwierdzone `pivot_bars` świecami z każdej strony; `BEARISH` = cena Higher High,
+Global CVD niższy szczyt (brak popytu); `BULLISH` = cena Lower Low, CVD wyższy dołek. Tylko świece `closed & data_ok`, `confirm_time` to
+najwcześniejszy moment, w którym sygnał był znany (bez look-ahead), plus `venues_diverging` i zwroty `fwd_3/fwd_12` po potwierdzeniu.
+
+```bash
+./.venv/bin/python -m analyzer walls --inst BTC --start 6h                # ściany ≥ 1.5M i ich los (--min-usd, --all, --out)
+./.venv/bin/python -m analyzer events --inst BTC --interval 5m           # newsy → świece, drift, CVD, reakcja (--anchor seen, --all-sentiments)
+./.venv/bin/python -m analyzer divergences --inst ETH --interval 1m --start all
+```
+
+```python
+from analyzer.features import FeatureEngine
+fe = FeatureEngine(loader)
+walls = fe.walls("BTC", loader.resolve_range("12h"))
+events = fe.news_events("BTC", loader.resolve_range("all"), "5m")
+div = fe.cvd_divergences("BTC", "5m", loader.resolve_range("all", interval="5m"))
+```
+
+Czasy (ciepły cache): ściany BTC 3h/12h/doba ~0.1/0.4/1.2 s, newsy ~30 ms, dywergencje 1m za dobę ~40 ms. Księgi L2 są
+cache'owane jako poziomy ≥ 250k USD (`depth_levels`, `book_full_levels`) i zakresy widoczności snapshotów (`*_views`).
+
 Testy: `./.venv/bin/python -m unittest discover -s tests -v`.
 
-Kolejne etapy: `features.py` (ściany L2, mapowanie newsów, dywergencje CVD), `server.py` + `ui/` (dashboard `http://127.0.0.1:8080`).
+Kolejne etapy: `server.py` + `ui/` (dashboard `http://127.0.0.1:8080`).
 Kod poprzedniego bota scalpującego (backtest, optymalizacja, paper trading, stary dashboard) znajduje się w `legacy_archive/`.
 
 ---
@@ -169,9 +216,10 @@ OKX-agent/
 │   ├── config.py              # Giełdy, model rynku (nogi OKX/Binance/Bybit), ctVal, strumienie, czas
 │   ├── catalog.py             # Indeks plików, przycinanie po czasie flusha, unia schematów
 │   ├── cache.py               # Sekundowe agregaty bazowe per dzień (.cache/analyzer)
-│   ├── loader.py              # MarketDataLoader: ticki 3 giełd, świece, Global CVD, likwidacje, OI, funding, newsy
-│   └── __main__.py            # CLI: python -m analyzer {coverage|bars|venues|news|cache}
-├── tests/                     # Testy warstwy danych (unittest, syntetyczny dataset)
+│   ├── loader.py              # MarketDataLoader: ticki 3 giełd, świece, Global CVD, likwidacje, OI, funding, newsy, L2
+│   ├── features.py            # Ściany L2 i ich los, newsy → świece, dywergencje Global CVD
+│   └── __main__.py            # CLI: python -m analyzer {coverage|bars|venues|news|walls|events|divergences|cache}
+├── tests/                     # Testy warstwy danych i wskaźników (unittest, syntetyczne datasety)
 │
 ├── legacy_archive/            # Zarchiwizowany kod starego bota HFT/scalp (nieużywany)
 ├── sync_data.sh               # Most danych: zaciąga pliki Parquet z VPS na Maca

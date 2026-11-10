@@ -190,6 +190,18 @@ class SyntheticDataset(unittest.TestCase):
         empty = self.loader.trade_bars("BTC", "1m", TimeRange(T0 - 2 * MIN, T0))
         self.assertEqual(empty["price_venue"].null_count(), 2)
 
+    def test_whales_aggregate_fills_of_one_print(self):
+        _write(self.data, "x_trades", [_x_trade("bybit", f"w-{i}", 100.0, 400.0, "buy", T0 + 25_000) for i in range(3)], 1)
+        bars = self.loader.trade_bars("BTC", "1m", self.tr)
+        self.assertAlmostEqual(bars["whale_buy_usd"][0], 120_000.0)
+        self.assertEqual(bars["whale_sell_usd"][0], 0.0)
+        self.assertEqual(bars["trades_bybit"][0], 4)
+
+    def test_funding_weighted_by_open_interest(self):
+        frame = self.loader.bars("BTC", "1m", self.tr)
+        self.assertAlmostEqual(frame["funding_rate"][0], 0.0002)
+        self.assertAlmostEqual(frame["funding_rate_oiw"][0], 0.0001)
+
     def test_resolve_range(self):
         tr = self.loader.resolve_range("all", interval="1m")
         self.assertLessEqual(tr.start_ms, T0)

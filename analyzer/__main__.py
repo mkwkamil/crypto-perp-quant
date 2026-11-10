@@ -5,7 +5,10 @@ Commands:
     bars      unified multi-venue bars (OHLCV, delta, Global CVD, liquidations, OI, funding, news)
     venues    per-venue summary for a range: volume share, net delta, liquidations, OI, funding, leadership
     news      deduplicated headlines for an asset
-    cache     warm | info | clear the 1-second base cache
+    walls     L2 liquidity walls (>= 1.5M USD) with fate: ABSORBED / BROKEN / FADED_AT_TOUCH / SPOOFED ...
+    events    HIGH/MEDIUM bullish/bearish news mapped to bars with drift, flow and reaction
+    divergences  price vs Global CVD divergences (HH price / LH CVD and mirror) with forward returns
+    cache     warm | info | clear the per-day caches
 """
 
 import argparse
@@ -18,7 +21,8 @@ import polars as pl
 
 from .cache import BASE_KINDS
 from .catalog import NoDataError
-from .config import VENUES, fmt_ms
+from .config import VENUES
+from .features import DivergenceConfig, FeatureEngine, NewsConfig, WallConfig, walls_to_time
 from .loader import BAR_SECTIONS, MarketDataLoader
 
 
@@ -98,6 +102,52 @@ def cmd_news(loader: MarketDataLoader, args) -> None:
     _print(frame.select("time", "source", "impact", "sentiment", "scope", "backfilled", "title").tail(args.tail), args.tail)
 
 
+def cmd_walls(loader: MarketDataLoader, args) -> None:
+    engine = FeatureEngine(loader)
+    tr = loader.resolve_range(args.start, args.end)
+    started = time.perf_counter()
+    walls = engine.walls(args.inst, tr, WallConfig(min_usd=args.min_usd))
+    print(f"{args.inst} walls >= {args.min_usd / 1e6:.2f}M USD  {tr}  ->  {walls.height} in {(time.perf_counter() - started) * 1000:.0f} ms")
+    _print(engine.wall_summary(walls), 20)
+    shown = walls if args.all else walls.filter(pl.col("status") != "CANCELLED")
+    if args.out:
+        _write(walls, args.out)
+    columns = ["side", "px", "status", "start_time", "duration_s", "peak_usd", "sources", "min_distance_bps", "executed_usd", "fill_ratio", "reaction_1m_bps", "reaction_5m_bps"]
+    _print(walls_to_time(shown).select(columns).tail(args.tail), args.tail)
+
+
+def cmd_events(loader: MarketDataLoader, args) -> None:
+    engine = FeatureEngine(loader)
+    tr = loader.resolve_range(args.start, args.end)
+    config = NewsConfig(
+        impacts=tuple(i.upper() for i in args.impacts),
+        sentiments=None if args.all_sentiments else ("BULLISH", "BEARISH"),
+        anchor=args.anchor,
+        include_backfill=args.include_backfill,
+    )
+    events = engine.news_events(args.inst, tr, args.interval, config)
+    print(f"{events.height} news events for {args.inst} ({args.anchor} anchor)  {tr}")
+    if args.out:
+        _write(events, args.out)
+    if events.height:
+        _print(events.group_by("reaction").agg(pl.len().alias("events"), pl.col("aligned_15m_bps").mean().alias("avg_aligned_15m_bps")).sort("events", descending=True), 10)
+    columns = ["bar_time", "source", "impact", "sentiment", "data_ok", "drift_5m_bps", "drift_15m_bps", "drift_1h_bps", "cvd_15m_usd", "reaction", "title"]
+    _print(events.select(columns).tail(args.tail), args.tail)
+
+
+def cmd_divergences(loader: MarketDataLoader, args) -> None:
+    engine = FeatureEngine(loader)
+    tr = loader.resolve_range(args.start, args.end, args.interval)
+    config = DivergenceConfig(pivot_bars=args.pivot_bars)
+    found = engine.cvd_divergences(args.inst, args.interval, tr, config, venues=args.venues)
+    print(f"{found.height} CVD divergences for {args.inst} {args.interval}  {tr}")
+    _print(engine.divergence_summary(found, config), 5)
+    if args.out:
+        _write(found, args.out)
+    columns = ["kind", "time_1", "time_2", "confirm_time", "price_change_bps", "cvd_change_usd", "cvd_change_share", "venues_diverging", "fwd_3_aligned_bps", "fwd_12_aligned_bps"]
+    _print(found.select(columns).tail(args.tail), args.tail)
+
+
 def cmd_cache(loader: MarketDataLoader, args) -> None:
     if args.action == "clear":
         print(f"Removed {loader.cache.clear()} cache files from {loader.cache.root.parent}")
@@ -143,6 +193,33 @@ def build_parser() -> argparse.ArgumentParser:
     news.add_argument("--live-only", action="store_true", help="Drop items first seen >1h after publication")
     news.add_argument("--tail", type=int, default=25)
 
+    walls = sub.add_parser("walls", help="L2 liquidity walls and their fate (OKX book)")
+    walls.add_argument("--inst", default="BTC")
+    walls.add_argument("--start", default="12h")
+    walls.add_argument("--end", default=None)
+    walls.add_argument("--min-usd", type=float, default=1_500_000.0)
+    walls.add_argument("--all", action="store_true", help="Also list CANCELLED (far, no-signal) walls")
+    walls.add_argument("--tail", type=int, default=25)
+    walls.add_argument("--out", default=None)
+
+    events = sub.add_parser("events", help="News mapped to bars with drift and flow after publication")
+    events.add_argument("--inst", default="BTC")
+    events.add_argument("--interval", default="5m")
+    events.add_argument("--start", default="all")
+    events.add_argument("--end", default=None)
+    events.add_argument("--impacts", nargs="+", default=["HIGH", "MEDIUM"])
+    events.add_argument("--all-sentiments", action="store_true", help="Include NEUTRAL headlines")
+    events.add_argument("--anchor", choices=["pub", "seen"], default="pub")
+    events.add_argument("--include-backfill", action="store_true")
+    events.add_argument("--tail", type=int, default=25)
+    events.add_argument("--out", default=None)
+
+    divergences = sub.add_parser("divergences", help="Price vs Global CVD divergences")
+    ranged(divergences, "5m")
+    divergences.add_argument("--pivot-bars", type=int, default=3)
+    divergences.add_argument("--tail", type=int, default=20)
+    divergences.add_argument("--out", default=None)
+
     cache = sub.add_parser("cache", help="Manage the 1-second base cache")
     cache.add_argument("action", choices=["warm", "info", "clear"])
     cache.add_argument("--kinds", nargs="+", choices=list(BASE_KINDS), default=None)
@@ -156,7 +233,16 @@ def main(argv=None) -> int:
     if args.data_dir:
         kwargs["data_dir"] = args.data_dir
     loader = MarketDataLoader(**kwargs)
-    handlers = {"coverage": cmd_coverage, "bars": cmd_bars, "venues": cmd_venues, "news": cmd_news, "cache": cmd_cache}
+    handlers = {
+        "coverage": cmd_coverage,
+        "bars": cmd_bars,
+        "venues": cmd_venues,
+        "news": cmd_news,
+        "walls": cmd_walls,
+        "events": cmd_events,
+        "divergences": cmd_divergences,
+        "cache": cmd_cache,
+    }
     try:
         handlers[args.command](loader, args)
     except NoDataError as exc:
