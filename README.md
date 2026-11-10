@@ -198,7 +198,81 @@ cache'owane jako poziomy ≥ 250k USD (`depth_levels`, `book_full_levels`) i zak
 
 Testy: `./.venv/bin/python -m unittest discover -s tests -v`.
 
-Kolejne etapy: `server.py` + `ui/` (dashboard `http://127.0.0.1:8080`).
+### 3. Etap 3: Lokalny Serwer API (`analyzer/server.py`)
+
+Serwer HTTP serwujący dane analityczne pod przyszły dashboard (TradingView Lightweight Charts, Etap 4). Działa na standardowej bibliotece Pythona 3.11 (`http.server.ThreadingHTTPServer`, `gzip`, `threading`, `json`), odpytując bezpośrednio silnik `analyzer/` w Polars.
+
+#### Uruchomienie
+
+```bash
+# Standardowy start na http://127.0.0.1:8080 z rozgrzaniem cache w tle:
+./.venv/bin/python -m analyzer serve
+
+# Start na innym porcie lub bez rozgrzewania:
+./.venv/bin/python -m analyzer serve --port 8080 --no-warm
+
+# Start z automatycznym otwarciem przeglądarki (lub alias ui):
+./.venv/bin/python -m analyzer ui
+```
+
+- **Dynamiczne odświeżanie:** Po wykonaniu `./sync_data.sh` nowe pliki w `./data/` są natychmiast widoczne bez restartu serwera (wersja danych śledzona przez `loader.latest_ms()`).
+- **RAM Cache LRU:** Dwupoziomowy mechanizm – cache sekundowy na dysku (`.cache/analyzer/`) oraz pamięciowy LRU (max 128 wpisów / 512 MB) trzymający gotowe bajty JSON oraz wersję skompresowaną gzip.
+- **In-flight Deduplication:** Równoległe identyczne żądania HTTP czekają na jeden wynik obliczeń bez powielania pracy CPU.
+- **Format kolumnowy:** Odpowiedzi w zwięzłym formacie tablicowym `{kolumna: [wartości...], "meta": {...}}`, bezpośrednio mapowalnym na serie biblioteki TradingView Lightweight Charts (czas jako sekundy UNIX `time`).
+
+#### Zmierzone Czasy Odpowiedzi i Kompresja (M1/M2/M3 Mac, realne dane 22+ h)
+
+| Endpoint / Zapytanie | Cold (ms) | Warm Cache (ms) | Rozmiar JSON | Rozmiar Gzip |
+| :--- | :---: | :---: | :---: | :---: |
+| `/api/bars?inst=BTC&interval=5m&range=12h` | 289.6 ms | **1.12 ms** | 31.2 KB | 13.0 KB |
+| `/api/bars?inst=BTC&interval=1m&range=24h` | 320.3 ms | **1.30 ms** | 294.2 KB | 111.0 KB |
+| `/api/walls?inst=BTC&range=12h` | 451.4 ms | **1.14 ms** | 90.0 KB | 22.1 KB |
+| `/api/walls?inst=BTC&range=24h` | 554.2 ms | **0.92 ms** | 89.7 KB | 22.3 KB |
+| `/api/news?inst=BTC&range=12h` | 10.0 ms | **1.09 ms** | 11.4 KB | 3.8 KB |
+| `/api/heatmap?inst=BTC&range=12h` | 140.5 ms | **1.40 ms** | 385.6 KB | 124.5 KB |
+
+*Ciepłe zapytania trafiające w cache RAM zwracają odpowiedź w ok. 1 ms. Rozgrzewka przy starcie przepuszcza przez serwer domyślne widoki (bars, liquidations, walls, news, heatmap; BTC/ETH/SOL, 5m, 12h), więc trafiają one od razu w cache RAM. Pozostałe kombinacje przy pierwszym żądaniu liczą się 0,1–0,5 s (najdłużej ściany 24h). Klucz cache jest kanoniczny (`BTC` = `BTC-USDT-SWAP`, kolejność parametrów bez znaczenia) i zawiera wersję danych, więc po synchronizacji wpisy same się unieważniają.*
+
+#### Dostępne Endpointy API
+
+1. **`GET /api/health`** – status serwera, najnowszy/najstarszy timestamp danych, statystyki RAM cache.
+   ```bash
+   curl -s http://127.0.0.1:8080/api/health
+   ```
+2. **`GET /api/instruments`** – lista dostępnych instrumentów spot i swaps, mapowanie giełd (OKX, Binance, Bybit), obsługiwane interwały świec i zakresy.
+   ```bash
+   curl -s http://127.0.0.1:8080/api/instruments
+   ```
+3. **`GET /api/bars?inst=BTC&interval=5m&range=12h[&fields=time,open,high,low,close,volume_usd,cvd_usd]`** – zunifikowane świece wielogiełdowe z Global CVD, deltą, otwartymi pozycjami (OI), stopą finansowania i liczbą newsów. Parametr `fields` filtruje kolumny (400 dla nieznanych).
+   ```bash
+   curl -s "http://127.0.0.1:8080/api/bars?inst=BTC&interval=5m&range=12h"
+   ```
+4. **`GET /api/liquidations?inst=BTC&interval=5m&range=12h`** – zagregowane likwidacje long/short w USD oraz serie per giełda.
+   ```bash
+   curl -s "http://127.0.0.1:8080/api/liquidations?inst=BTC&interval=5m&range=12h"
+   ```
+5. **`GET /api/walls?inst=BTC&range=12h[&min_usd=1500000][&statuses=ACTIVE,ABSORBED][&limit=500]`** – pasma płynności L2 arkusza OKX wraz z ich statusem (ABSORBED, BROKEN, SPOOFED, FADED_AT_TOUCH itp.), czasem trwania i wykonanym wolumenem.
+   ```bash
+   curl -s "http://127.0.0.1:8080/api/walls?inst=BTC&range=12h"
+   ```
+6. **`GET /api/news?inst=BTC&range=12h[&events=1]`** – nagłówki newsów powiązane z aktywem. Flaga `events=1` dołącza reakcję rynkową, dryf ceny i flow CVD po publikacji.
+   ```bash
+   curl -s "http://127.0.0.1:8080/api/news?inst=BTC&range=12h&events=1"
+   ```
+7. **`GET /api/divergences?inst=BTC&interval=5m&range=12h`** – wykryte dywergencje ceny i Global CVD wraz z forward returnami i liczbą dywergujących giełd.
+   ```bash
+   curl -s "http://127.0.0.1:8080/api/divergences?inst=BTC&interval=5m&range=12h"
+   ```
+8. **`GET /api/heatmap?inst=BTC&range=12h[&source=book_full|depth][&min_usd=250000]`** – 2D macierz gęstości płynności (czas zbinowany do max ~300 kolumn, cena do max ~200 wierszy) obliczana w całości w Polars (`group_by`).
+   ```bash
+   curl -s "http://127.0.0.1:8080/api/heatmap?inst=BTC&range=12h"
+   ```
+9. **`GET /api/coverage`** – inwentaryzacja strumieni danych w `./data/` z czasami ISO.
+   ```bash
+   curl -s http://127.0.0.1:8080/api/coverage
+   ```
+
+Kolejny etap: `analyzer/ui/` (Etap 4: interaktywny dashboard TradingView Lightweight Charts).
 Kod poprzedniego bota scalpującego (backtest, optymalizacja, paper trading, stary dashboard) znajduje się w `legacy_archive/`.
 
 ---
@@ -227,7 +301,9 @@ OKX-agent/
 │   ├── cache.py               # Sekundowe agregaty bazowe per dzień (.cache/analyzer)
 │   ├── loader.py              # MarketDataLoader: ticki 3 giełd, świece, Global CVD, likwidacje, OI, funding, newsy, L2
 │   ├── features.py            # Ściany L2 i ich los, newsy → świece, dywergencje Global CVD
-│   └── __main__.py            # CLI: python -m analyzer {coverage|bars|venues|news|walls|events|divergences|cache}
+│   ├── api_cache.py           # Thread-safe LRU RAM cache z deduplikacją i gzipem (Etap 3)
+│   ├── server.py              # Lokalny serwer HTTP API (http://127.0.0.1:8080) (Etap 3)
+│   └── __main__.py            # CLI: python -m analyzer {coverage|bars|venues|news|walls|events|divergences|cache|serve|ui}
 ├── tests/                     # Testy warstwy danych i wskaźników (unittest, syntetyczne datasety)
 │
 ├── legacy_archive/            # Zarchiwizowany kod starego bota HFT/scalp (nieużywany)

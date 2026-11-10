@@ -165,6 +165,16 @@ def cmd_cache(loader: MarketDataLoader, args) -> None:
     print(f"Base cache: {loader.cache.size_bytes() / 1e6:.1f} MB in {loader.cache.root}")
 
 
+def cmd_serve(loader: MarketDataLoader, args) -> None:
+    from .server import run_server
+    run_server(port=args.port, loader=loader, warm=not args.no_warm, open_browser=args.open)
+
+
+def cmd_ui(loader: MarketDataLoader, args) -> None:
+    from .server import run_server
+    run_server(port=args.port, loader=loader, warm=not args.no_warm, open_browser=True)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m analyzer", description="Quant analysis over the collector dataset.")
     parser.add_argument("--data-dir", default=None, help="Dataset root (default ./data or $OKX_DATA_DIR)")
@@ -230,6 +240,15 @@ def build_parser() -> argparse.ArgumentParser:
     cache = sub.add_parser("cache", help="Manage the 1-second base cache")
     cache.add_argument("action", choices=["warm", "info", "clear"])
     cache.add_argument("--kinds", nargs="+", choices=list(BASE_KINDS), default=None)
+
+    serve = sub.add_parser("serve", help="Launch local API server")
+    serve.add_argument("--port", type=int, default=8080, help="Port to listen on (default 8080)")
+    serve.add_argument("--no-warm", action="store_true", help="Skip background cache warmup")
+    serve.add_argument("--open", action="store_true", help="Open UI in default web browser")
+
+    ui = sub.add_parser("ui", help="Launch local API server and open UI in browser")
+    ui.add_argument("--port", type=int, default=8080, help="Port to listen on (default 8080)")
+    ui.add_argument("--no-warm", action="store_true", help="Skip background cache warmup")
     return parser
 
 
@@ -251,6 +270,8 @@ def main(argv=None) -> int:
         "events": cmd_events,
         "divergences": cmd_divergences,
         "cache": cmd_cache,
+        "serve": cmd_serve,
+        "ui": cmd_ui,
     }
     try:
         handlers[args.command](loader, args)
