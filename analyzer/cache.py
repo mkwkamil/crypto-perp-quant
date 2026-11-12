@@ -232,6 +232,33 @@ def _book_levels_builder(chunk_files: int = 60) -> Callable[[DataCatalog, List[D
     return build
 
 
+def _build_x_depth_levels(chunk_files: int = 60) -> Callable[[DataCatalog, List[DataFile]], pl.LazyFrame]:
+    def build(catalog: DataCatalog, files: List[DataFile]) -> pl.LazyFrame:
+        parts = []
+        for i in range(0, len(files), chunk_files):
+            raw = catalog.scan_files(files[i : i + chunk_files], ["exchange", "symbol", "ts", "bids", "asks"])
+            levels = (
+                raw.unpivot(index=["exchange", "symbol", "ts"], on=["bids", "asks"], variable_name="book", value_name="level")
+                .explode("level")
+                .select(
+                    pl.col("exchange").alias("venue"),
+                    pl.col("symbol"),
+                    "ts",
+                    pl.when(pl.col("book") == "bids").then(pl.lit("bid")).otherwise(pl.lit("ask")).alias("side"),
+                    pl.col("level").list.get(0, null_on_oob=True).cast(pl.Float64, strict=False).alias("px"),
+                    pl.col("level").list.get(1, null_on_oob=True).cast(pl.Float64, strict=False).alias("size"),
+                )
+                .with_columns((pl.col("px") * pl.col("size")).alias("usd"))
+                .filter(pl.col("usd") >= BOOK_FLOOR_USD)
+            )
+            parts.append(levels.collect())
+        if not parts:
+            return pl.LazyFrame(schema=BOOK_LEVEL_SCHEMA)
+        return _select(pl.concat(parts, how="vertical").lazy(), BOOK_LEVEL_SCHEMA)
+
+    return build
+
+
 def _edge_px(book: str, deepest: bool) -> pl.Expr:
     level = pl.col(book).list.last() if deepest else pl.col(book).list.first()
     return level.list.get(0, null_on_oob=True).cast(pl.Float64, strict=False)
@@ -273,6 +300,7 @@ BASE_KINDS: Dict[str, BaseKind] = {
     "depth_views": BaseKind("depth", BOOK_VIEW_SCHEMA, _build_book_views, "ts"),
     "book_full_levels": BaseKind("book_full", BOOK_LEVEL_SCHEMA, _book_levels_builder(30), "ts"),
     "book_full_views": BaseKind("book_full", BOOK_VIEW_SCHEMA, _build_book_views, "ts"),
+    "x_depth_levels": BaseKind("x_depth", BOOK_LEVEL_SCHEMA, _build_x_depth_levels(), "ts"),
 }
 BAR_KINDS = ("trades", "x_trades", "mark_price", "index_price", "funding", "x_ticker", "open_interest", "x_open_interest")
 

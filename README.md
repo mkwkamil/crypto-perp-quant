@@ -251,7 +251,7 @@ Serwer HTTP serwujący dane analityczne pod przyszły dashboard (TradingView Lig
    ```bash
    curl -s "http://127.0.0.1:8080/api/liquidations?inst=BTC&interval=5m&range=12h"
    ```
-5. **`GET /api/walls?inst=BTC&range=12h[&min_usd=1500000][&statuses=ACTIVE,ABSORBED][&limit=500]`** – pasma płynności L2 arkusza OKX wraz z ich statusem (ABSORBED, BROKEN, SPOOFED, FADED_AT_TOUCH itp.), czasem trwania i wykonanym wolumenem.
+5. **`GET /api/walls?inst=BTC&range=12h[&min_usd=1500000][&statuses=ACTIVE,ABSORBED][&limit=500][&min_life_s=60]`** – pasma płynności L2 arkusza OKX wraz z ich statusem (ABSORBED, BROKEN, SPOOFED, FADED_AT_TOUCH itp.), czasem trwania i wykonanym wolumenem. Nieznany instrument albo status zwraca 400. `min_life_s` odrzuca pasma krótsze niż podany czas (dashboard wysyła 60, żeby krótki spoof nie zajmował limitu 500).
    ```bash
    curl -s "http://127.0.0.1:8080/api/walls?inst=BTC&range=12h"
    ```
@@ -321,6 +321,42 @@ Profesjonalny, lokalny dashboard analityczny działający w przeglądarce pod ad
 
 - **Brak aktywnego połączenia WebSocket w UI:** Dashboard odpytuje lokalny serwer API HTTP (z opcjonalnym auto-odświeżaniem co 60 sekund). Nowe dane pojawiają się po pobraniu ich przez `./sync_data.sh`.
 - **Próg arkusza zleceń:** Ze względów wydajnościowych agregacja poziomów arkusza w endpointach `/api/heatmap` oraz `/api/walls` operuje na pre-filtrowanych zleceniach od progu 250,000 USD (zgodnie z `BOOK_FLOOR_USD` analyzera).
+
+### 5. Etap 5: Audyt i wydajność
+
+- **Równoległe liczenie.** Cache API trzyma do 4 jednoczesnych obliczeń (`compute_slots`). Identyczne żądania nadal czekają na jeden wynik. Cache sekundowy na dysku ma własną blokadę per plik, więc globalna kolejka nie jest potrzebna. Widok BTC 5m/12h (bars, likwidacje, ściany, newsy, newsy z reakcją, heatmapa, dywergencje) liczy się równolegle w **468 ms** zamiast sumy ponad 1,5 s. Powtórzenie tego zestawu wraca w **16 ms**.
+- **Walidacja.** Nieznany instrument (`DOGE`) i nieznany status ściany zwracają 400 z czytelnym komunikatem, zanim cokolwiek trafi do cache.
+- **Ściany.** Parametr `min_life_s` filtruje po `duration_s` przed obcięciem do `limit`. Dashboard domyślnie prosi o pasma trwające co najmniej 60 s.
+- **Klik w news.** Kliknięcie świecy z nagłówkiem zdejmuje zwinięcie panelu bocznego i filtruje listę do tej świecy.
+- **Testy.** 65 testów (w tym prawdziwe gniazdo HTTP: dwa równoległe żądania dają dokładnie jedno chybienie cache, oraz nakładanie się dwóch różnych kluczy). Audyt `tokenize.COMMENT` poza `.venv`: 0.
+
+Pierwsze wyliczenie ścian 24h nadal trwa ok. **0,6 s**. To koszt silnika cech na pełnym arkuszu, nie kolejki serwera. Po trafieniu w cache RAM odpowiedź schodzi poniżej 15 ms.
+
+### 6. Etap 6: Spot CVD, Coinbase Premium, Pozycjonowanie i Multi-Venue Heatmap
+
+- **Spot CVD obok CVD perpów.** Analiza strumienia `x_spot_trades` dla Binance spot (`<BASE>USDT` bez prefiksu 1000) oraz Coinbase spot (`<BASE>-USD`). Obliczanie `spot_delta_usd` i skumulowanego `spot_cvd_usd` dla obu giełd oraz sumarycznego `spot_cvd_usd`. Kolumny w `/api/bars`: `spot_delta_usd_binance`, `spot_cvd_usd_binance`, `spot_delta_usd_coinbase`, `spot_cvd_usd_coinbase`, `spot_cvd_usd` (null w przypadku braku strumienia dla danego aktywa). W UI: linie Spot CVD w panelu CVD (pane 1), przełącznik "Spot CVD", URL hash `spot_cvd=0|1` (domyślnie wyłączone).
+- **Coinbase Premium.** Wyznaczanie `(Coinbase spot VWAP / OKX index_px - 1) * 1e4` w punktach bazowych (bps) na zamknięciu każdej świecy. VWAP liczony na transakcjach spot Coinbase, cena indeksu z `index_px_okx`. Kolumna `coinbase_premium_bps` w `/api/bars`. W UI: linia na panelu 2 oraz badge w legendzie (`CB: +1.2 bps`), przełącznik "CB Premia", URL hash `cb_prem=0|1` (domyślnie włączone).
+- **Pozycjonowanie rynkowe (L/S Ratio).** Nowy endpoint `GET /api/positioning?inst&interval&range&end` integrujący strumienie `x_positioning` (Binance i Bybit) oraz `rubik` (OKX). Zwraca metryki wyrównane do siatki świec z forward-fillem (`okx_account_ratio`, `binance_global_account_ratio`, `binance_top_trader_position_ratio`, `bybit_buy_ratio`). 400 dla nieznanego instrumentu, 200 z pustymi kolumnami przy braku plików. W UI: zwijana sekcja w panelu bocznym.
+- **Heatmapa Binance i Bybit.** Endpoint `/api/heatmap` obsługuje parametr `venue=okx|binance|bybit` (domyślnie `okx`), odpytując zoptymalizowany podkatalog `x_depth` z progiem kwotowym `BOOK_FLOOR_USD` (250,000 USD). W UI: selektor giełdy dla heatmapy (`HM: OKX | Binance | Bybit`), URL hash `heatmap_venue=okx|binance|bybit`.
+- **Ściany płynności celowo tylko dla OKX.** Śledzenie cyklu życia ścian (absorbed / broken / spoofed) w `/api/walls` i `FeatureEngine.walls` pozostaje świadomie ograniczone do giełdy OKX; przy wyborze Binance lub Bybit heatmapa prezentuje poziomy arkusza bez sztucznego generowania losu ścian.
+
+Przykłady zapytań API:
+```bash
+# Świece z metrykami Spot CVD i Coinbase Premium
+curl -s "http://127.0.0.1:8080/api/bars?inst=BTC&interval=5m&range=12h" | jq '.meta, {spot_cvd: .spot_cvd_usd[0..2], cb_prem: .coinbase_premium_bps[0..2]}'
+
+# Pozycjonowanie i wskaźniki Long/Short
+curl -s "http://127.0.0.1:8080/api/positioning?inst=BTC&interval=5m&range=12h" | jq '.meta, {okx: .okx_account_ratio[0..2], binance: .binance_global_account_ratio[0..2]}'
+
+# Heatmapa L2 dla Binance
+curl -s "http://127.0.0.1:8080/api/heatmap?inst=BTC&range=3h&venue=binance" | jq '.axes, {bids_count: (.bids.usd | length)}'
+```
+
+Wydajność na realnych danych (`data/`, ~1.7 GB):
+- `/api/bars?inst=BTC&interval=5m&range=12h`: Cold **~335 ms** | Warm **~1.2 ms**
+- `/api/positioning?inst=BTC&interval=5m&range=12h`: Cold **~69 ms** | Warm **~1.2 ms**
+- `/api/heatmap?inst=BTC&range=3h&venue=binance`: Cold **~17 ms** | Warm **~1.2 ms**
+- `/api/heatmap?inst=BTC&range=3h&venue=bybit`: Cold **~24 ms** | Warm **~1.2 ms**
 
 Kod poprzedniego bota scalpującego (backtest, optymalizacja, paper trading, stary dashboard) znajduje się w `legacy_archive/`.
 

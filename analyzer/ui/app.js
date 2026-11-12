@@ -15,6 +15,9 @@ class App {
       news: true,
       divergences: true,
       venues_cvd: false,
+      spot_cvd: false,
+      coinbase_premium: true,
+      heatmap_venue: 'okx',
       autorefresh: false,
     };
 
@@ -40,6 +43,16 @@ class App {
       toggleNews: document.getElementById('toggle-news'),
       toggleDivergences: document.getElementById('toggle-divergences'),
       toggleVenuesCvd: document.getElementById('toggle-venues-cvd'),
+      toggleSpotCvd: document.getElementById('toggle-spot-cvd'),
+      toggleCoinbasePremium: document.getElementById('toggle-coinbase-premium'),
+      groupHeatmapVenue: document.getElementById('group-heatmap-venue'),
+      posOkx: document.getElementById('pos-okx'),
+      posBinanceGlobal: document.getElementById('pos-binance-global'),
+      posBinanceTop: document.getElementById('pos-binance-top'),
+      posBybit: document.getElementById('pos-bybit'),
+      positioningBoxHeader: document.getElementById('positioning-box-header'),
+      positioningContent: document.getElementById('positioning-content'),
+      posCollapseIcon: document.getElementById('pos-collapse-icon'),
       toggleAutorefresh: document.getElementById('toggle-autorefresh'),
       btnRefresh: document.getElementById('btn-refresh'),
       btnTogglePanel: document.getElementById('btn-toggle-panel'),
@@ -67,6 +80,9 @@ class App {
     if (params.has('news')) this.state.news = params.get('news') === '1';
     if (params.has('divs')) this.state.divergences = params.get('divs') === '1';
     if (params.has('venues_cvd')) this.state.venues_cvd = params.get('venues_cvd') === '1';
+    if (params.has('spot_cvd')) this.state.spot_cvd = params.get('spot_cvd') === '1';
+    if (params.has('cb_prem')) this.state.coinbase_premium = params.get('cb_prem') === '1';
+    if (params.has('heatmap_venue')) this.state.heatmap_venue = params.get('heatmap_venue');
     if (params.has('auto')) this.state.autorefresh = params.get('auto') === '1';
   }
 
@@ -80,6 +96,9 @@ class App {
       news: this.state.news ? '1' : '0',
       divs: this.state.divergences ? '1' : '0',
       venues_cvd: this.state.venues_cvd ? '1' : '0',
+      spot_cvd: this.state.spot_cvd ? '1' : '0',
+      cb_prem: this.state.coinbase_premium ? '1' : '0',
+      heatmap_venue: this.state.heatmap_venue,
       auto: this.state.autorefresh ? '1' : '0',
     });
     window.history.replaceState(null, '', `#${params.toString()}`);
@@ -108,6 +127,16 @@ class App {
     this.chart.toggleLayer('news', this.state.news);
     this.chart.toggleLayer('divergences', this.state.divergences);
     this.chart.toggleLayer('venues_cvd', this.state.venues_cvd);
+    this.chart.toggleLayer('spot_cvd', this.state.spot_cvd);
+    this.chart.toggleLayer('coinbase_premium', this.state.coinbase_premium);
+
+    if (this.dom.toggleSpotCvd) this.dom.toggleSpotCvd.checked = this.state.spot_cvd;
+    if (this.dom.toggleCoinbasePremium) this.dom.toggleCoinbasePremium.checked = this.state.coinbase_premium;
+    if (this.dom.groupHeatmapVenue) {
+      this.dom.groupHeatmapVenue.querySelectorAll('.btn-tab').forEach(b => {
+        b.classList.toggle('active', b.getAttribute('data-venue') === this.state.heatmap_venue);
+      });
+    }
   }
 
   _wireEvents() {
@@ -170,6 +199,50 @@ class App {
       this._syncHash();
     });
 
+    if (this.dom.toggleSpotCvd) {
+      this.dom.toggleSpotCvd.addEventListener('change', (e) => {
+        this.state.spot_cvd = e.target.checked;
+        this.chart.toggleLayer('spot_cvd', this.state.spot_cvd);
+        this._syncHash();
+      });
+    }
+
+    if (this.dom.toggleCoinbasePremium) {
+      this.dom.toggleCoinbasePremium.addEventListener('change', (e) => {
+        this.state.coinbase_premium = e.target.checked;
+        this.chart.toggleLayer('coinbase_premium', this.state.coinbase_premium);
+        this._syncHash();
+      });
+    }
+
+    if (this.dom.groupHeatmapVenue) {
+      this.dom.groupHeatmapVenue.querySelectorAll('.btn-tab').forEach(btn => {
+        btn.addEventListener('click', () => {
+          this.dom.groupHeatmapVenue.querySelectorAll('.btn-tab').forEach(b => b.classList.remove('active'));
+          btn.classList.add('active');
+          this.state.heatmap_venue = btn.getAttribute('data-venue');
+          this._syncHash();
+          if (this.state.heatmap_venue !== 'okx') {
+            this.showToast(`Heatmapa ${this.state.heatmap_venue.toUpperCase()}: ściany L2 są dostępne tylko na OKX.`, 'info');
+          }
+          if (this.state.heatmap) {
+            this.loadData();
+          }
+        });
+      });
+    }
+
+    if (this.dom.positioningBoxHeader) {
+      this.dom.positioningBoxHeader.addEventListener('click', () => {
+        if (this.dom.positioningContent) {
+          this.dom.positioningContent.classList.toggle('collapsed');
+          if (this.dom.posCollapseIcon) {
+            this.dom.posCollapseIcon.textContent = this.dom.positioningContent.classList.contains('collapsed') ? '▸' : '▾';
+          }
+        }
+      });
+    }
+
     this.dom.toggleAutorefresh.addEventListener('change', (e) => {
       this.state.autorefresh = e.target.checked;
       this._syncHash();
@@ -180,18 +253,23 @@ class App {
       this.loadData();
     });
 
-    this.dom.btnTogglePanel.addEventListener('click', () => {
+    this.dom.btnTogglePanel.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
       this.dom.sidePanel.classList.toggle('collapsed');
     });
 
-    this.dom.btnCloseSidePanel.addEventListener('click', () => {
+    this.dom.btnCloseSidePanel.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
       this.dom.sidePanel.classList.add('collapsed');
     });
   }
 
   _wireShortcuts() {
     window.addEventListener('keydown', (e) => {
-      if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
+      if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT' || e.target.tagName === 'BUTTON') return;
+      if (e.repeat) return;
 
       const key = e.key.toUpperCase();
       if (key === '1') this._setInterval('1m');
@@ -209,6 +287,7 @@ class App {
         this.dom.toggleWalls.checked = !this.dom.toggleWalls.checked;
         this.dom.toggleWalls.dispatchEvent(new Event('change'));
       } else if (key === 'N') {
+        e.preventDefault();
         this.dom.sidePanel.classList.toggle('collapsed');
       }
     });
@@ -309,6 +388,7 @@ class App {
       interval: this.state.interval,
       range: this.state.range,
       include_heatmap: this.state.heatmap,
+      venue: this.state.heatmap_venue,
     };
 
     let barTimes = [];
@@ -345,10 +425,22 @@ class App {
         case 'heatmap':
           this.chart.setHeatmap(val);
           break;
+        case 'positioning':
+          this._updatePositioning(val.rows);
+          break;
       }
     });
 
     if (aborted) return;
+
+    if (results.bars && results.news) {
+      const times = (results.bars.rows || []).map(row => row.time);
+      this.newsManager.setData(results.news.rows, times, this.intervalSeconds);
+      this.chart.setNewsMarkers(this.newsManager.barMap);
+    }
+    if (results.positioning) {
+      this._updatePositioning(results.positioning.rows);
+    }
 
     const elapsed = Math.round(performance.now() - started);
     const hasFatal = errors.bars !== undefined;
@@ -361,6 +453,23 @@ class App {
       const count = results.bars ? (results.bars.rows || []).length : 0;
       console.log(`[Dashboard] View refreshed (${this.state.inst} ${this.state.interval} ${this.state.range}) -> ${count} bars in ${elapsed} ms`);
     }
+  }
+
+  _updatePositioning(rows) {
+    if (!rows || !rows.length) {
+      if (this.dom.posOkx) this.dom.posOkx.textContent = '—';
+      if (this.dom.posBinanceGlobal) this.dom.posBinanceGlobal.textContent = '—';
+      if (this.dom.posBinanceTop) this.dom.posBinanceTop.textContent = '—';
+      if (this.dom.posBybit) this.dom.posBybit.textContent = '—';
+      return;
+    }
+    const latest = rows[rows.length - 1];
+    const fmt = (v) => (v !== null && v !== undefined ? Number(v).toFixed(2) : '—');
+    const fmtPct = (v) => (v !== null && v !== undefined ? `${(Number(v) * 100).toFixed(1)}%` : '—');
+    if (this.dom.posOkx) this.dom.posOkx.textContent = fmt(latest.okx_account_ratio);
+    if (this.dom.posBinanceGlobal) this.dom.posBinanceGlobal.textContent = fmt(latest.binance_global_account_ratio);
+    if (this.dom.posBinanceTop) this.dom.posBinanceTop.textContent = fmt(latest.binance_top_trader_position_ratio);
+    if (this.dom.posBybit) this.dom.posBybit.textContent = fmtPct(latest.bybit_buy_ratio);
   }
 
   showToast(message, type = 'info') {

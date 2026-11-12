@@ -33,6 +33,12 @@
           <button class="btn-tab" data-val="24h">24h</button>
           <button class="btn-tab" data-val="all">całość</button>
         </div>
+
+        <div class="btn-group" id="group-heatmap-venue" title="Giełda Heatmapy L2">
+          <button class="btn-tab btn-tab-sm active" data-venue="okx">HM: OKX</button>
+          <button class="btn-tab btn-tab-sm" data-venue="binance">Binance</button>
+          <button class="btn-tab btn-tab-sm" data-venue="bybit">Bybit</button>
+        </div>
       </div>
 
       <div class="control-group layer-toggles">
@@ -42,8 +48,8 @@
         <label class="toggle-label" title="Pokaż / ukryj heatmapę płynności L2 (klawisz H)">
           <input type="checkbox" id="toggle-heatmap" checked> Heatmapa [H]
         </label>
-        <label class="toggle-label" title="Pokaż / ukryj markery newsów makro (klawisz N)">
-          <input type="checkbox" id="toggle-news" checked> Newsy [N]
+        <label class="toggle-label" title="Pokaż / ukryj markery newsów makro na świecach">
+          <input type="checkbox" id="toggle-news" checked> Markery newsów
         </label>
         <label class="toggle-label" title="Pokaż / ukryj dywergencje ceny vs Global CVD">
           <input type="checkbox" id="toggle-divergences" checked> Dywergencje
@@ -51,14 +57,20 @@
         <label class="toggle-label" title="Pokaż linie CVD per giełda (OKX, Binance, Bybit)">
           <input type="checkbox" id="toggle-venues-cvd"> CVD per giełda
         </label>
+        <label class="toggle-label" title="Pokaż Spot CVD (Binance & Coinbase)">
+          <input type="checkbox" id="toggle-spot-cvd"> Spot CVD
+        </label>
+        <label class="toggle-label" title="Pokaż Coinbase Premia (bps)">
+          <input type="checkbox" id="toggle-coinbase-premium" checked> CB Premia
+        </label>
       </div>
 
       <div class="control-group">
         <label class="toggle-label" title="Auto-odświeżanie co 60 sekund">
           <input type="checkbox" id="toggle-autorefresh"> Auto 60s
         </label>
-        <button id="btn-refresh" class="btn-action" title="Odśwież dane (klawisz R)">↻ Odśwież</button>
-        <button id="btn-toggle-panel" class="btn-action" title="Otwórz / zamknij panel boczny newsów">📰 Newsy</button>
+        <button id="btn-refresh" type="button" class="btn-action" title="Odśwież dane (klawisz R)">↻ Odśwież</button>
+        <button id="btn-toggle-panel" type="button" class="btn-action" title="Otwórz / zamknij panel boczny newsów (klawisz N)">📰 Newsy [N]</button>
         <div class="status-badge-container">
           <span id="status-indicator" class="status-indicator" title="Status połączenia"></span>
           <span id="data-clock" class="data-clock">Dane do: —</span>
@@ -76,10 +88,34 @@
       <aside id="side-panel" class="collapsed">
         <div class="side-header">
           <h3>Newsy &amp; L2 Intelligence</h3>
-          <button id="btn-close-side-panel" class="btn-icon" title="Zamknij panel">✕</button>
+          <button id="btn-close-side-panel" type="button" class="btn-icon" title="Zamknij panel">✕</button>
         </div>
         <div id="walls-summary-box" class="side-summary-box">
           <span class="text-muted">Ładowanie ścian L2...</span>
+        </div>
+        <div id="positioning-box" class="side-summary-box">
+          <div class="side-box-title" id="positioning-box-header" style="cursor: pointer; display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
+            <span style="font-weight: 600; text-transform: uppercase; font-size: 10px; color: var(--accent);">Pozycjonowanie (L/S Ratio)</span>
+            <span id="pos-collapse-icon" style="font-size: 10px; color: var(--text-muted);">▾</span>
+          </div>
+          <div id="positioning-content" class="positioning-content">
+            <div class="positioning-metric" style="display:flex; justify-content:space-between; margin-bottom:3px; font-family:var(--font-mono); font-size:11px;">
+              <span style="color:var(--text-secondary);">OKX Account:</span>
+              <span id="pos-okx" class="val" style="font-weight:bold;">—</span>
+            </div>
+            <div class="positioning-metric" style="display:flex; justify-content:space-between; margin-bottom:3px; font-family:var(--font-mono); font-size:11px;">
+              <span style="color:var(--text-secondary);">Binance Global:</span>
+              <span id="pos-binance-global" class="val" style="font-weight:bold;">—</span>
+            </div>
+            <div class="positioning-metric" style="display:flex; justify-content:space-between; margin-bottom:3px; font-family:var(--font-mono); font-size:11px;">
+              <span style="color:var(--text-secondary);">Binance Top Trader:</span>
+              <span id="pos-binance-top" class="val" style="font-weight:bold;">—</span>
+            </div>
+            <div class="positioning-metric" style="display:flex; justify-content:space-between; font-family:var(--font-mono); font-size:11px;">
+              <span style="color:var(--text-secondary);">Bybit Buy Ratio:</span>
+              <span id="pos-bybit" class="val" style="font-weight:bold;">—</span>
+            </div>
+          </div>
         </div>
         <div class="news-items-container">
           <div class="news-empty">Brak danych</div>

@@ -119,6 +119,7 @@ export class ApiClient {
       range: params.range,
       end: params.end,
       min_usd: params.min_usd ?? 1500000,
+      min_life_s: params.min_life_s ?? 60,
       statuses: params.statuses,
       limit: params.limit ?? 500,
     };
@@ -195,8 +196,20 @@ export class ApiClient {
       end: params.end,
       source: params.source || 'book_full',
       min_usd: params.min_usd ?? 250000,
+      venue: params.venue || 'okx',
     };
     return requestJson(this.buildUrl('heatmap', query), signal);
+  }
+
+  async getPositioning(params, signal) {
+    const data = await requestJson(this.buildUrl('positioning', {
+      inst: params.inst,
+      interval: params.interval,
+      range: params.range,
+      end: params.end,
+    }), signal);
+    const rows = columnarToRows(data);
+    return { data, rows };
   }
 
   async loadAll(params, onPartial = null) {
@@ -250,6 +263,15 @@ export class ApiClient {
           end: params.end,
         }, signal),
       },
+      {
+        key: 'positioning',
+        fn: () => this.getPositioning({
+          inst: params.inst,
+          interval: params.interval,
+          range: params.range,
+          end: params.end,
+        }, signal),
+      },
     ];
 
     if (params.include_heatmap) {
@@ -261,6 +283,7 @@ export class ApiClient {
           end: params.end,
           source: params.heatmap_source || 'book_full',
           min_usd: params.min_heatmap_usd || 250000,
+          venue: params.venue || 'okx',
         }, signal),
       });
     }

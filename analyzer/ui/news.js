@@ -153,7 +153,7 @@ export class NewsManager {
     this.activeFilterBar = barTime;
     this.render();
     if (this.panelElement) {
-      this.panelElement.classList.add('open');
+      this.panelElement.classList.remove('collapsed');
     }
   }
 
@@ -173,7 +173,7 @@ export class NewsManager {
       filterBanner = `
         <div class="news-filter-banner">
           <span>Świeca: <strong>${formatTimeUTC(this.activeFilterBar)}</strong> (${items.length} newsów)</span>
-          <button id="btn-clear-news-filter" class="btn-sm">Pokaż wszystkie</button>
+          <button id="btn-clear-news-filter" type="button" class="btn-sm">Pokaż wszystkie</button>
         </div>
       `;
     }

@@ -148,6 +148,22 @@ export class ChartController {
       priceScaleId: 'right',
     }, 1);
 
+    this.cvdSpotBinanceSeries = this.chart.addSeries(LineSeries, {
+      color: '#f0b90b',
+      lineStyle: 2,
+      lineWidth: 1,
+      visible: false,
+      priceScaleId: 'right',
+    }, 1);
+
+    this.cvdSpotCoinbaseSeries = this.chart.addSeries(LineSeries, {
+      color: '#0052ff',
+      lineStyle: 2,
+      lineWidth: 1,
+      visible: false,
+      priceScaleId: 'right',
+    }, 1);
+
     this.liqShortSeries = this.chart.addSeries(HistogramSeries, {
       color: '#26a69a',
       priceFormat: { type: 'volume' },
@@ -165,6 +181,13 @@ export class ChartController {
       lineWidth: 2,
       priceScaleId: 'left',
       priceFormat: { type: 'volume' },
+    }, 2);
+
+    this.coinbasePremiumSeries = this.chart.addSeries(LineSeries, {
+      color: '#ba68c8',
+      lineWidth: 1,
+      visible: true,
+      priceScaleId: '',
     }, 2);
 
     const leftScalePane2 = this.chart.priceScale('left', 2);
@@ -188,6 +211,7 @@ export class ChartController {
     this.candleSeries.attachPrimitive(this.divergencesPlugin);
 
     this._setupCrosshair();
+    this._setupNewsClick();
     this._setupResizeObserver();
   }
 
@@ -221,6 +245,15 @@ export class ChartController {
     });
   }
 
+  _setupNewsClick() {
+    this.chart.subscribeClick(param => {
+      if (!this.showNews || !this.onNewsMarkerClick || !param || param.time == null) return;
+      const t = typeof param.time === 'object' ? param.time.timestamp : param.time;
+      const items = this._newsBarMap && this._newsBarMap.get(t);
+      if (items && items.length) this.onNewsMarkerClick(t);
+    });
+  }
+
   _renderLegend(bar, liq = null) {
     if (!this.legendElement) return;
     if (!bar) {
@@ -248,6 +281,13 @@ export class ChartController {
     const closedBadge = !isClosed ? '<span class="badge badge-warn">UNCLOSED</span>' : '';
     const dataOkBadge = bar.data_ok === false ? '<span class="badge badge-warn">PARTIAL DATA</span>' : '';
 
+    const cbBadge = (bar.coinbase_premium_bps !== null && bar.coinbase_premium_bps !== undefined && this.showCoinbasePremium !== false)
+      ? `<span class="badge badge-cb ${bar.coinbase_premium_bps >= 0 ? 'badge-cb-pos' : 'badge-cb-neg'}" title="Coinbase Spot VWAP vs OKX Index">CB: ${bar.coinbase_premium_bps >= 0 ? '+' : ''}${bar.coinbase_premium_bps.toFixed(1)} bps</span>`
+      : '';
+    const spotCvdItem = (bar.spot_cvd_usd !== null && bar.spot_cvd_usd !== undefined && this.showSpotCvd)
+      ? `<span class="legend-item">Spot CVD: <strong class="${bar.spot_cvd_usd >= 0 ? 'text-green' : 'text-red'}">${formatDeltaUSD(bar.spot_cvd_usd)}</strong></span>`
+      : '';
+
     this.legendElement.innerHTML = `
       <div class="legend-row">
         <span class="legend-time">${formatTimeUTC(bar.time, true)}</span>
@@ -260,9 +300,11 @@ export class ChartController {
         <span class="legend-item">Vol: <strong>${vol}</strong></span>
         <span class="legend-item">Delta: <strong class="${bar.delta_usd >= 0 ? 'text-green' : 'text-red'}">${delta}</strong></span>
         <span class="legend-item">Global CVD: <strong class="${bar.cvd_usd >= 0 ? 'text-green' : 'text-red'}">${cvd}</strong></span>
+        ${spotCvdItem}
         ${leader}
         <span class="legend-item">OI: <strong>${oi}</strong></span>
         <span class="legend-item">Funding: <strong>${funding}</strong></span>
+        ${cbBadge}
         <span class="legend-item">Liq L/S: <strong class="text-red">${longLiq}</strong> / <strong class="text-green">${shortLiq}</strong></span>
       </div>
     `;
@@ -278,6 +320,9 @@ export class ChartController {
     const cvdOkxPoints = [];
     const cvdBinancePoints = [];
     const cvdBybitPoints = [];
+    const cvdSpotBinancePoints = [];
+    const cvdSpotCoinbasePoints = [];
+    const coinbasePremiumPoints = [];
 
     for (let i = 0; i < this.currentBars.length; i++) {
       const b = this.currentBars[i];
@@ -334,6 +379,15 @@ export class ChartController {
       if (b.cvd_usd_bybit !== null && b.cvd_usd_bybit !== undefined) {
         cvdBybitPoints.push({ time: t, value: b.cvd_usd_bybit });
       }
+      if (b.spot_cvd_usd_binance !== null && b.spot_cvd_usd_binance !== undefined) {
+        cvdSpotBinancePoints.push({ time: t, value: b.spot_cvd_usd_binance });
+      }
+      if (b.spot_cvd_usd_coinbase !== null && b.spot_cvd_usd_coinbase !== undefined) {
+        cvdSpotCoinbasePoints.push({ time: t, value: b.spot_cvd_usd_coinbase });
+      }
+      if (b.coinbase_premium_bps !== null && b.coinbase_premium_bps !== undefined) {
+        coinbasePremiumPoints.push({ time: t, value: b.coinbase_premium_bps });
+      }
     }
 
     this.anchor = barAnchor(this.currentBars);
@@ -345,6 +399,9 @@ export class ChartController {
     this.cvdOkxSeries.setData(cvdOkxPoints);
     this.cvdBinanceSeries.setData(cvdBinancePoints);
     this.cvdBybitSeries.setData(cvdBybitPoints);
+    this.cvdSpotBinanceSeries.setData(cvdSpotBinancePoints);
+    this.cvdSpotCoinbaseSeries.setData(cvdSpotCoinbasePoints);
+    this.coinbasePremiumSeries.setData(coinbasePremiumPoints);
 
     if (this.currentBars.length > 0) {
       this.latestBar = this.currentBars[this.currentBars.length - 1];
@@ -444,6 +501,23 @@ export class ChartController {
         this.cvdOkxSeries.applyOptions({ visible: enabled });
         this.cvdBinanceSeries.applyOptions({ visible: enabled });
         this.cvdBybitSeries.applyOptions({ visible: enabled });
+        break;
+      case 'spot_cvd':
+        this.showSpotCvd = enabled;
+        this.cvdSpotBinanceSeries.applyOptions({ visible: enabled });
+        this.cvdSpotCoinbaseSeries.applyOptions({ visible: enabled });
+        if (this.currentBars && this.currentBars.length) {
+          const last = this.currentBars[this.currentBars.length - 1];
+          this._renderLegend(last, this.currentLiqMap.get(last.time));
+        }
+        break;
+      case 'coinbase_premium':
+        this.showCoinbasePremium = enabled;
+        this.coinbasePremiumSeries.applyOptions({ visible: enabled });
+        if (this.currentBars && this.currentBars.length) {
+          const last = this.currentBars[this.currentBars.length - 1];
+          this._renderLegend(last, this.currentLiqMap.get(last.time));
+        }
         break;
     }
   }

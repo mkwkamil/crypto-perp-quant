@@ -42,7 +42,7 @@ class ApiCache:
         self._misses: int = 0
         self._lock = threading.Lock()
         self._inflight: Dict[CacheKey, threading.Event] = {}
-        self._compute_lock = threading.Lock()
+        self._compute_slots = threading.BoundedSemaphore(4)
 
     def stats(self) -> Dict[str, Any]:
         with self._lock:
@@ -53,6 +53,7 @@ class ApiCache:
                 "misses": self._misses,
                 "max_entries": self.max_entries,
                 "max_bytes": self.max_bytes,
+                "compute_slots": 4,
             }
 
     def clear(self) -> None:
@@ -100,14 +101,14 @@ class ApiCache:
                     return entry.body, entry.body_gzip, True, 0.0
 
         started = time.perf_counter()
+        self._compute_slots.acquire()
         try:
-            with self._compute_lock:
-                with self._lock:
-                    entry = self._entries.get(key)
-                    if entry is not None and (entry.ttl is None or (time.monotonic() - entry.created_at) < entry.ttl):
-                        self._hits += 1
-                        return entry.body, entry.body_gzip, True, 0.0
-                body, body_gzip, _ = compute_fn()
+            with self._lock:
+                entry = self._entries.get(key)
+                if entry is not None and (entry.ttl is None or (time.monotonic() - entry.created_at) < entry.ttl):
+                    self._hits += 1
+                    return entry.body, entry.body_gzip, True, 0.0
+            body, body_gzip, _ = compute_fn()
             compute_ms = (time.perf_counter() - started) * 1000.0
 
             entry_size = len(body) + len(body_gzip)
@@ -124,6 +125,7 @@ class ApiCache:
                 self._evict_if_needed()
             return body, body_gzip, False, compute_ms
         finally:
+            self._compute_slots.release()
             if is_leader:
                 with self._lock:
                     event = self._inflight.pop(key, None)

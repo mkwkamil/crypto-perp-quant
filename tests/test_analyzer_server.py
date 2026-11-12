@@ -8,8 +8,10 @@ import io
 import json
 import shutil
 import tempfile
+import threading
 import time
 import unittest
+import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -165,6 +167,30 @@ class AnalyzerServerTest(unittest.TestCase):
                 bids.append(_level(96.0, 2_000_000))
             depth_records.append(_book(T0 + t * SEC, bids, asks))
         _write_parquet(cls.data_dir, "depth", depth_records, 0)
+
+        spot_trades = [
+            {"exchange": "binance", "symbol": "BTCUSDT", "trade_id": "s1", "px": 100.0, "qty": 5000.0, "side": "buy", "count": 1, "ts": T0 + 10 * SEC, "local_ts": T0 + 11 * SEC},
+            {"exchange": "coinbase", "symbol": "BTC-USD", "trade_id": "s2", "px": 101.0, "qty": 2000.0, "side": "sell", "count": 1, "ts": T0 + 20 * SEC, "local_ts": T0 + 21 * SEC},
+        ]
+        _write_parquet(cls.data_dir, "x_spot_trades", spot_trades, 0)
+
+        positioning = [
+            {"exchange": "binance", "symbol": "BTCUSDT", "metric": "global_long_short_account_ratio", "period": "5m", "ts": T0 + 10 * SEC, "field": "longShortRatio", "value": 2.5, "local_ts": T0 + 11 * SEC},
+            {"exchange": "binance", "symbol": "BTCUSDT", "metric": "top_trader_position_ratio", "period": "5m", "ts": T0 + 10 * SEC, "field": "longShortRatio", "value": 1.8, "local_ts": T0 + 11 * SEC},
+            {"exchange": "bybit", "symbol": "BTCUSDT", "metric": "account_ratio", "period": "5m", "ts": T0 + 10 * SEC, "field": "buyRatio", "value": 0.65, "local_ts": T0 + 11 * SEC},
+        ]
+        _write_parquet(cls.data_dir, "x_positioning", positioning, 0)
+
+        rubik = [
+            {"metric": "long_short_account_ratio", "ccy": "BTC", "instId": "", "period": "5m", "ts": T0 + 10 * SEC, "field": "ratio", "value": 2.2, "local_ts": T0 + 11 * SEC},
+        ]
+        _write_parquet(cls.data_dir, "rubik", rubik, 0)
+
+        x_depth = [
+            {"exchange": "binance", "symbol": "BTCUSDT", "ts": T0 + 10 * SEC, "local_ts": T0 + 11 * SEC, "update_id": 1, "book_epoch": 1, "best_bid": 100.0, "best_ask": 101.0, "bid_levels": 1, "ask_levels": 1, "view_bid_px": 100.0, "view_ask_px": 101.0, "exact_bid_px": 100.0, "exact_ask_px": 101.0, "bids": [["100.0", "3000.0"]], "asks": [["101.0", "3000.0"]]},
+            {"exchange": "bybit", "symbol": "BTCUSDT", "ts": T0 + 10 * SEC, "local_ts": T0 + 11 * SEC, "update_id": 1, "book_epoch": 1, "best_bid": 100.0, "best_ask": 101.0, "bid_levels": 1, "ask_levels": 1, "view_bid_px": 100.0, "view_ask_px": 101.0, "exact_bid_px": 100.0, "exact_ask_px": 101.0, "bids": [["100.0", "4000.0"]], "asks": [["101.0", "4000.0"]]},
+        ]
+        _write_parquet(cls.data_dir, "x_depth", x_depth, 0)
 
         cls.loader = MarketDataLoader(data_dir=cls.data_dir, cache_dir=cls.cache_dir)
         cls.server = AnalyzerServer(("127.0.0.1", 8080), loader=cls.loader, bind_and_activate=False)
@@ -435,6 +461,166 @@ class AnalyzerServerTest(unittest.TestCase):
             self.assertTrue(len(content) > 0, f"Empty content for {path}")
             content_type = hdrs.get("content-type", "")
             self.assertIn(expected_mime, content_type, f"MIME mismatch for {path}: expected {expected_mime}, got {content_type}")
+
+    def test_unknown_instrument_and_wall_status(self) -> None:
+        status, _, payload = self._get_json("/api/bars?inst=DOGE&interval=5m&range=all")
+        self.assertEqual(status, 400)
+        self.assertIn("Unknown instrument", payload["error"])
+
+        status_wall, _, wall_payload = self._get_json("/api/walls?inst=BTC&range=all&statuses=NOT_A_STATUS")
+        self.assertEqual(status_wall, 400)
+        self.assertIn("Unknown wall status", wall_payload["error"])
+
+        status_life, _, life_payload = self._get_json("/api/walls?inst=BTC&range=all&min_life_s=-5")
+        self.assertEqual(status_life, 400)
+        self.assertIn("min_life_s", life_payload["error"])
+
+        status_ok, _, ok_payload = self._get_json("/api/walls?inst=BTC&range=all&statuses=ACTIVE,SPOOFED&min_life_s=999999")
+        self.assertEqual(status_ok, 200)
+        self.assertEqual(ok_payload.get("wall_id", []), [])
+
+    def test_distinct_keys_compute_in_parallel(self) -> None:
+        cache = ApiCache()
+        gate = threading.Barrier(2)
+
+        def compute(label: bytes):
+            def _run():
+                gate.wait(timeout=2)
+                time.sleep(0.25)
+                return label, b"", {}
+            return _run
+
+        results = []
+
+        def run(key: CacheKey, label: bytes) -> None:
+            body, _, cached, _ = cache.get_or_compute(key, None, compute(label))
+            results.append((body, cached))
+
+        started = time.perf_counter()
+        first = threading.Thread(target=run, args=(CacheKey("a", (), 0, 1, 1), b"a"))
+        second = threading.Thread(target=run, args=(CacheKey("b", (), 0, 1, 1), b"b"))
+        first.start()
+        second.start()
+        first.join(timeout=3)
+        second.join(timeout=3)
+        elapsed = time.perf_counter() - started
+        self.assertLess(elapsed, 0.45)
+        self.assertEqual(sorted(item[0] for item in results), [b"a", b"b"])
+        self.assertTrue(all(item[1] is False for item in results))
+
+    def test_same_key_inflight_computes_once(self) -> None:
+        cache = ApiCache()
+        calls = {"n": 0}
+        started = threading.Event()
+
+        def compute():
+            calls["n"] += 1
+            started.set()
+            time.sleep(0.2)
+            return b"once", b"", {}
+
+        bodies = []
+
+        def run() -> None:
+            body, _, _, _ = cache.get_or_compute(CacheKey("same", (), 0, 1, 1), None, compute)
+            bodies.append(body)
+
+        first = threading.Thread(target=run)
+        first.start()
+        self.assertTrue(started.wait(timeout=2))
+        second = threading.Thread(target=run)
+        second.start()
+        first.join(timeout=3)
+        second.join(timeout=3)
+        self.assertEqual(calls["n"], 1)
+        self.assertEqual(bodies, [b"once", b"once"])
+
+    def test_concurrent_http_dedupes_one_miss(self) -> None:
+        path = "/api/news?inst=BTC&range=all"
+        ready = threading.Barrier(2)
+        payloads = []
+
+        def run() -> None:
+            ready.wait(timeout=2)
+            _, _, data = self._get_json(path)
+            payloads.append(data)
+
+        left = threading.Thread(target=run)
+        right = threading.Thread(target=run)
+        left.start()
+        right.start()
+        left.join(timeout=5)
+        right.join(timeout=5)
+        self.assertEqual(len(payloads), 2)
+        misses = [item for item in payloads if item["meta"]["cached"] is False]
+        self.assertEqual(len(misses), 1)
+
+    def test_bars_spot_cvd_and_coinbase_premium(self) -> None:
+        status, _, payload = self._get_json("/api/bars?inst=BTC&interval=1m&range=all")
+        self.assertEqual(status, 200)
+        self.assertIn("spot_delta_usd_binance", payload)
+        self.assertIn("spot_cvd_usd_binance", payload)
+        self.assertIn("spot_delta_usd_coinbase", payload)
+        self.assertIn("spot_cvd_usd_coinbase", payload)
+        self.assertIn("spot_cvd_usd", payload)
+        self.assertIn("coinbase_premium_bps", payload)
+        binance_deltas = [v for v in payload["spot_delta_usd_binance"] if v is not None]
+        self.assertTrue(len(binance_deltas) > 0)
+        self.assertEqual(binance_deltas[0], 500_000.0)
+        coinbase_deltas = [v for v in payload["spot_delta_usd_coinbase"] if v is not None]
+        self.assertTrue(len(coinbase_deltas) > 0)
+        self.assertEqual(coinbase_deltas[0], -202_000.0)
+        premiums = [v for v in payload["coinbase_premium_bps"] if v is not None]
+        self.assertTrue(len(premiums) > 0)
+        self.assertAlmostEqual(premiums[0], 100.0, places=1)
+
+    def test_bars_no_spot_stream_null_columns(self) -> None:
+        status, _, payload = self._get_json("/api/bars?inst=ETH-USDT-SWAP&interval=1m&range=all")
+        self.assertEqual(status, 200)
+        self.assertIn("spot_cvd_usd", payload)
+        self.assertTrue(all(v is None for v in payload["spot_cvd_usd"]))
+        self.assertIn("coinbase_premium_bps", payload)
+        self.assertTrue(all(v is None for v in payload["coinbase_premium_bps"]))
+
+    def test_positioning_endpoint(self) -> None:
+        status, _, payload = self._get_json("/api/positioning?inst=BTC&interval=5m&range=all")
+        self.assertEqual(status, 200)
+        self.assertIn("time", payload)
+        self.assertIn("okx_account_ratio", payload)
+        self.assertIn("binance_global_account_ratio", payload)
+        self.assertIn("binance_top_trader_position_ratio", payload)
+        self.assertIn("bybit_buy_ratio", payload)
+        okx_vals = [v for v in payload["okx_account_ratio"] if v is not None]
+        self.assertTrue(len(okx_vals) > 0)
+        self.assertEqual(okx_vals[-1], 2.2)
+        binance_vals = [v for v in payload["binance_global_account_ratio"] if v is not None]
+        self.assertTrue(len(binance_vals) > 0)
+        self.assertEqual(binance_vals[-1], 2.5)
+
+    def test_positioning_edge_cases(self) -> None:
+        status_unk, _, err_payload = self._get_json("/api/positioning?inst=UNKNOWN&interval=5m&range=all")
+        self.assertEqual(status_unk, 400)
+        self.assertIn("Unknown instrument", err_payload["error"])
+
+        status_spot, _, spot_payload = self._get_json("/api/positioning?inst=BTC-USDC&interval=5m&range=all")
+        self.assertEqual(status_spot, 200)
+        self.assertIn("okx_account_ratio", spot_payload)
+
+    def test_heatmap_venues(self) -> None:
+        status_binance, _, hm_binance = self._get_json("/api/heatmap?inst=BTC&range=all&venue=binance")
+        self.assertEqual(status_binance, 200)
+        self.assertIn("axes", hm_binance)
+        self.assertIn("bids", hm_binance)
+        self.assertIn("asks", hm_binance)
+        self.assertEqual(len(hm_binance["bids"]["usd"]), 1)
+
+        status_bybit, _, hm_bybit = self._get_json("/api/heatmap?inst=BTC&range=all&venue=bybit")
+        self.assertEqual(status_bybit, 200)
+        self.assertEqual(len(hm_bybit["bids"]["usd"]), 1)
+
+        status_err, _, err_payload = self._get_json("/api/heatmap?inst=BTC&range=all&venue=kraken")
+        self.assertEqual(status_err, 400)
+        self.assertIn("Invalid venue", err_payload["error"])
 
 
 if __name__ == "__main__":

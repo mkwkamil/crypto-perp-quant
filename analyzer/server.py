@@ -20,7 +20,7 @@ import polars as pl
 from .api_cache import ApiCache, CacheKey
 from .catalog import NoDataError, TimeRange
 from .config import DATA_DIR, VENUES, Market, duration_ms
-from .features import DivergenceConfig, FeatureEngine, NewsConfig, WallConfig, wall_bands
+from .features import WALL_STATUSES, DivergenceConfig, FeatureEngine, NewsConfig, WallConfig, wall_bands
 from .loader import BAR_SECTIONS, MarketDataLoader
 
 logger = logging.getLogger("analyzer.server")
@@ -230,6 +230,7 @@ class AnalyzerApiHandler(http.server.BaseHTTPRequestHandler):
             "news": self._endpoint_news,
             "divergences": self._endpoint_divergences,
             "heatmap": self._endpoint_heatmap,
+            "positioning": self._endpoint_positioning,
             "coverage": self._endpoint_coverage,
         }
 
@@ -327,6 +328,45 @@ class AnalyzerApiHandler(http.server.BaseHTTPRequestHandler):
         elapsed = (time.perf_counter() - started) * 1000.0
         cache_label = "HIT" if was_cached else "MISS"
         self._log_request_event(200, elapsed, cache_label, len(response_body))
+
+    def _known_instrument_names(self) -> Set[str]:
+        config_path = self.loader.data_dir / "instruments.json"
+        spot: List[str] = []
+        swaps: List[str] = []
+        if config_path.is_file():
+            try:
+                with open(config_path, "r", encoding="utf-8") as handle:
+                    cfg = json.load(handle)
+                spot = list(cfg.get("spot") or [])
+                swaps = list(cfg.get("swaps") or [])
+            except Exception:
+                spot, swaps = [], []
+        if not spot and not swaps:
+            spot = ["BTC-USDC", "ETH-USDC", "SOL-USDC"]
+            swaps = ["BTC-USDT-SWAP", "ETH-USDT-SWAP", "SOL-USDT-SWAP"]
+        names = {name.upper() for name in spot + swaps}
+        for swap in swaps:
+            names.add(swap.split("-")[0].upper())
+        return names
+
+    def _require_inst(self, inst: str) -> str:
+        text = (inst or "").strip()
+        if not text:
+            raise ValueError("Missing inst parameter")
+        if text.upper() not in self._known_instrument_names():
+            raise ValueError(f"Unknown instrument '{inst}'")
+        return text
+
+    def _parse_wall_statuses(self, statuses_str: Optional[str]) -> Optional[List[str]]:
+        if not statuses_str:
+            return None
+        allowed = [part.strip().upper() for part in statuses_str.split(",") if part.strip()]
+        if not allowed:
+            raise ValueError(f"Unknown wall status. Allowed: {', '.join(WALL_STATUSES)}")
+        unknown = [part for part in allowed if part not in WALL_STATUSES]
+        if unknown:
+            raise ValueError(f"Unknown wall status(es): {unknown}. Allowed: {', '.join(WALL_STATUSES)}")
+        return allowed
 
     def _endpoint_health(self, query: Dict[str, List[str]], started: float) -> None:
         try:
@@ -441,7 +481,7 @@ class AnalyzerApiHandler(http.server.BaseHTTPRequestHandler):
         self._log_request_event(200, elapsed, "STATIC", len(body))
 
     def _endpoint_bars(self, query: Dict[str, List[str]], started: float) -> None:
-        inst = query.get("inst", ["BTC"])[0]
+        inst = self._require_inst(query.get("inst", ["BTC"])[0])
         interval = query.get("interval", ["5m"])[0]
         range_val = query.get("range", ["12h"])[0]
         end_val = query.get("end", [None])[0]
@@ -472,6 +512,14 @@ class AnalyzerApiHandler(http.server.BaseHTTPRequestHandler):
                 for v in m.venues:
                     default_cols.append(f"cvd_usd_{v}")
                 default_cols.extend(["leader", "closed", "data_ok", "oi_usd"])
+                default_cols.extend([
+                    "spot_delta_usd_binance",
+                    "spot_cvd_usd_binance",
+                    "spot_delta_usd_coinbase",
+                    "spot_cvd_usd_coinbase",
+                    "spot_cvd_usd",
+                    "coinbase_premium_bps",
+                ])
                 if "funding_rate_oiw" in df.columns:
                     default_cols.append("funding_rate_oiw")
                 if "news_count" in df.columns:
@@ -484,7 +532,7 @@ class AnalyzerApiHandler(http.server.BaseHTTPRequestHandler):
         self._respond_cached_or_compute("bars", query, tr, inst, interval, started, _compute)
 
     def _endpoint_liquidations(self, query: Dict[str, List[str]], started: float) -> None:
-        inst = query.get("inst", ["BTC"])[0]
+        inst = self._require_inst(query.get("inst", ["BTC"])[0])
         interval = query.get("interval", ["5m"])[0]
         range_val = query.get("range", ["12h"])[0]
         end_val = query.get("end", [None])[0]
@@ -509,12 +557,14 @@ class AnalyzerApiHandler(http.server.BaseHTTPRequestHandler):
         self._respond_cached_or_compute("liquidations", query, tr, inst, interval, started, _compute)
 
     def _endpoint_walls(self, query: Dict[str, List[str]], started: float) -> None:
-        inst = query.get("inst", ["BTC"])[0]
+        inst = self._require_inst(query.get("inst", ["BTC"])[0])
         range_val = query.get("range", ["12h"])[0]
         end_val = query.get("end", [None])[0]
         min_usd_str = query.get("min_usd", ["1500000"])[0]
         statuses_str = query.get("statuses", [None])[0]
         limit_str = query.get("limit", ["500"])[0]
+        min_life_str = query.get("min_life_s", ["0"])[0]
+        allowed_statuses = self._parse_wall_statuses(statuses_str)
 
         try:
             min_usd = float(min_usd_str)
@@ -530,6 +580,13 @@ class AnalyzerApiHandler(http.server.BaseHTTPRequestHandler):
         except ValueError:
             raise ValueError(f"Invalid limit '{limit_str}': must be a positive integer")
 
+        try:
+            min_life_s = float(min_life_str)
+            if min_life_s < 0:
+                raise ValueError()
+        except ValueError:
+            raise ValueError(f"Invalid min_life_s '{min_life_str}': must be a non-negative number")
+
         tr = self.loader.resolve_range(range_val, end_val)
 
         def _compute() -> Dict[str, Any]:
@@ -542,11 +599,13 @@ class AnalyzerApiHandler(http.server.BaseHTTPRequestHandler):
                 ]
                 return {c: [] for c in empty_cols}
 
-            if statuses_str:
-                allowed_statuses = [s.strip().upper() for s in statuses_str.split(",") if s.strip()]
+            if allowed_statuses:
                 walls = walls.filter(pl.col("status").is_in(allowed_statuses))
             else:
                 walls = walls.filter(pl.col("status") != "CANCELLED")
+
+            if min_life_s > 0:
+                walls = walls.filter(pl.col("duration_s").fill_null(0) >= min_life_s)
 
             walls = (
                 walls.sort("peak_usd", descending=True)
@@ -570,7 +629,7 @@ class AnalyzerApiHandler(http.server.BaseHTTPRequestHandler):
         self._respond_cached_or_compute("walls", query, tr, inst, None, started, _compute)
 
     def _endpoint_news(self, query: Dict[str, List[str]], started: float) -> None:
-        inst = query.get("inst", ["BTC"])[0]
+        inst = self._require_inst(query.get("inst", ["BTC"])[0])
         range_val = query.get("range", ["12h"])[0]
         end_val = query.get("end", [None])[0]
         asset = query.get("asset", [Market.resolve(inst).base])[0]
@@ -605,7 +664,7 @@ class AnalyzerApiHandler(http.server.BaseHTTPRequestHandler):
         self._respond_cached_or_compute("news", query, tr, inst, None, started, _compute)
 
     def _endpoint_divergences(self, query: Dict[str, List[str]], started: float) -> None:
-        inst = query.get("inst", ["BTC"])[0]
+        inst = self._require_inst(query.get("inst", ["BTC"])[0])
         interval = query.get("interval", ["5m"])[0]
         range_val = query.get("range", ["12h"])[0]
         end_val = query.get("end", [None])[0]
@@ -624,11 +683,15 @@ class AnalyzerApiHandler(http.server.BaseHTTPRequestHandler):
         self._respond_cached_or_compute("divergences", query, tr, inst, interval, started, _compute)
 
     def _endpoint_heatmap(self, query: Dict[str, List[str]], started: float) -> None:
-        inst = query.get("inst", ["BTC"])[0]
+        inst = self._require_inst(query.get("inst", ["BTC"])[0])
         range_val = query.get("range", ["12h"])[0]
         end_val = query.get("end", [None])[0]
         source = query.get("source", ["book_full"])[0]
         min_usd_str = query.get("min_usd", ["250000"])[0]
+        venue = query.get("venue", ["okx"])[0].lower()
+
+        if venue not in ("okx", "binance", "bybit"):
+            raise ValueError(f"Invalid venue '{venue}': must be 'okx', 'binance', or 'bybit'")
 
         if source not in ("depth", "book_full"):
             raise ValueError(f"Invalid source '{source}': must be 'depth' or 'book_full'")
@@ -643,7 +706,7 @@ class AnalyzerApiHandler(http.server.BaseHTTPRequestHandler):
         tr = self.loader.resolve_range(range_val, end_val)
 
         def _compute() -> Dict[str, Any]:
-            levels = self.loader.book_levels(inst, tr, source=source, min_usd=min_usd)
+            levels = self.loader.book_levels(inst, tr, source=source, min_usd=min_usd, venue=venue)
             if levels.is_empty():
                 return {
                     "axes": {
@@ -703,6 +766,25 @@ class AnalyzerApiHandler(http.server.BaseHTTPRequestHandler):
             }
 
         self._respond_cached_or_compute("heatmap", query, tr, inst, None, started, _compute)
+
+    def _endpoint_positioning(self, query: Dict[str, List[str]], started: float) -> None:
+        inst = self._require_inst(query.get("inst", ["BTC"])[0])
+        interval = query.get("interval", ["5m"])[0]
+        range_val = query.get("range", ["12h"])[0]
+        end_val = query.get("end", [None])[0]
+
+        try:
+            duration_ms(interval)
+        except ValueError as exc:
+            raise ValueError(f"Invalid interval parameter '{interval}': {exc}")
+
+        tr = self.loader.resolve_range(range_val, end_val, interval)
+
+        def _compute() -> Dict[str, Any]:
+            pos = self.loader.positioning_bars(inst, interval, tr)
+            return frame_to_columns(pos)
+
+        self._respond_cached_or_compute("positioning", query, tr, inst, interval, started, _compute)
 
     def _endpoint_coverage(self, query: Dict[str, List[str]], started: float) -> None:
         try:

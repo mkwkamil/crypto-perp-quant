@@ -27,6 +27,8 @@ import polars as pl
 from .cache import BASE_MS, BOOK_FLOOR_USD, CACHE_DIR, BaseCache
 from .catalog import DataCatalog, NoDataError, TimeRange
 from .config import (
+    BINANCE,
+    BYBIT,
     DATA_DIR,
     MARKET_WIDE_TAG,
     MIN_COVERAGE,
@@ -631,6 +633,181 @@ class MarketDataLoader:
         names = [c for c in counts.columns if c != "bucket"]
         return grid.join(counts, on="bucket", how="left", maintain_order="left").with_columns([pl.col(n).fill_null(0) for n in names]).select(_to_time(), *names)
 
+    def spot_trade_bars(self, market: MarketLike, interval: str, time_range: TimeRange) -> pl.DataFrame:
+        """Spot taker delta and cumulative CVD for Binance and Coinbase, plus Coinbase VWAP."""
+        m, every_ms, aligned, grid = self._frame_setup(market, interval, time_range, None)
+        base = m.base
+        binance_sym = f"{base}USDT"
+        coinbase_sym = f"{base}-USD"
+        spot_files = self.catalog.files("x_spot_trades")
+        cols = [
+            "spot_delta_usd_binance",
+            "spot_cvd_usd_binance",
+            "spot_delta_usd_coinbase",
+            "spot_cvd_usd_coinbase",
+            "spot_cvd_usd",
+            "coinbase_vwap",
+        ]
+        if not spot_files:
+            return grid.with_columns([pl.lit(None, dtype=pl.Float64).alias(c) for c in cols]).select(_to_time(), *cols)
+
+        raw = self.catalog.scan("x_spot_trades", aligned, ["exchange", "symbol", "ts", "px", "qty", "side"])
+        trades = (
+            raw.filter(
+                ((pl.col("exchange") == BINANCE) & (pl.col("symbol") == binance_sym))
+                | ((pl.col("exchange") == "coinbase") & (pl.col("symbol") == coinbase_sym))
+            )
+            .collect()
+        )
+        if trades.is_empty():
+            return grid.with_columns([pl.lit(None, dtype=pl.Float64).alias(c) for c in cols]).select(_to_time(), *cols)
+
+        has_binance = not trades.filter(pl.col("exchange") == BINANCE).is_empty()
+        has_coinbase = not trades.filter(pl.col("exchange") == "coinbase").is_empty()
+
+        notional = pl.col("px") * pl.col("qty")
+        sign = pl.when(pl.col("side") == "buy").then(1).otherwise(-1)
+        trades_binned = (
+            trades.with_columns(
+                (pl.col("ts") // every_ms * every_ms).alias("bucket"),
+                (notional * sign).alias("delta_usd"),
+                notional.alias("notional"),
+            )
+            .group_by(["bucket", "exchange"])
+            .agg(
+                pl.col("delta_usd").sum().alias("delta_usd"),
+                pl.col("notional").sum().alias("vol_usd"),
+                pl.col("qty").sum().alias("vol_qty"),
+            )
+        )
+
+        frame = grid
+        if has_binance:
+            b_df = trades_binned.filter(pl.col("exchange") == BINANCE).select(
+                "bucket", pl.col("delta_usd").alias("spot_delta_usd_binance")
+            )
+            frame = (
+                frame.join(b_df, on="bucket", how="left")
+                .with_columns(pl.col("spot_delta_usd_binance").fill_null(0.0))
+                .with_columns(pl.col("spot_delta_usd_binance").cum_sum().alias("spot_cvd_usd_binance"))
+            )
+        else:
+            frame = frame.with_columns(
+                pl.lit(None, dtype=pl.Float64).alias("spot_delta_usd_binance"),
+                pl.lit(None, dtype=pl.Float64).alias("spot_cvd_usd_binance"),
+            )
+
+        if has_coinbase:
+            cb_df = (
+                trades_binned.filter(pl.col("exchange") == "coinbase")
+                .with_columns(
+                    pl.when(pl.col("vol_qty") > 0)
+                    .then(pl.col("vol_usd") / pl.col("vol_qty"))
+                    .otherwise(None)
+                    .alias("coinbase_vwap")
+                )
+                .select(
+                    "bucket",
+                    pl.col("delta_usd").alias("spot_delta_usd_coinbase"),
+                    "coinbase_vwap",
+                )
+            )
+            frame = (
+                frame.join(cb_df, on="bucket", how="left")
+                .with_columns(pl.col("spot_delta_usd_coinbase").fill_null(0.0))
+                .with_columns(pl.col("spot_delta_usd_coinbase").cum_sum().alias("spot_cvd_usd_coinbase"))
+            )
+        else:
+            frame = frame.with_columns(
+                pl.lit(None, dtype=pl.Float64).alias("spot_delta_usd_coinbase"),
+                pl.lit(None, dtype=pl.Float64).alias("spot_cvd_usd_coinbase"),
+                pl.lit(None, dtype=pl.Float64).alias("coinbase_vwap"),
+            )
+
+        if has_binance and has_coinbase:
+            frame = frame.with_columns(
+                (pl.col("spot_cvd_usd_binance") + pl.col("spot_cvd_usd_coinbase")).alias("spot_cvd_usd")
+            )
+        elif has_binance:
+            frame = frame.with_columns(pl.col("spot_cvd_usd_binance").alias("spot_cvd_usd"))
+        elif has_coinbase:
+            frame = frame.with_columns(pl.col("spot_cvd_usd_coinbase").alias("spot_cvd_usd"))
+        else:
+            frame = frame.with_columns(pl.lit(None, dtype=pl.Float64).alias("spot_cvd_usd"))
+
+        return frame.select(_to_time(), *cols)
+
+    def positioning_bars(self, market: MarketLike, interval: str, time_range: TimeRange) -> pl.DataFrame:
+        """Positioning metrics per bar: OKX account ratio, Binance global/top ratios, and Bybit buy ratio."""
+        m, every_ms, aligned, grid = self._frame_setup(market, interval, time_range, None)
+        base = m.base
+        cols = [
+            "okx_account_ratio",
+            "binance_global_account_ratio",
+            "binance_top_trader_position_ratio",
+            "bybit_buy_ratio",
+        ]
+        lookback = TimeRange(max(aligned.start_ms - 2 * 3600_000, 0), aligned.end_ms)
+        pos_files = self.catalog.files("x_positioning")
+        rubik_files = self.catalog.files("rubik")
+        if not pos_files and not rubik_files:
+            return grid.with_columns([pl.lit(None, dtype=pl.Float64).alias(c) for c in cols]).select(_to_time(), *cols)
+
+        raw_pos = (
+            self.catalog.scan("x_positioning", lookback, ["exchange", "symbol", "metric", "ts", "field", "value"])
+            if pos_files
+            else pl.LazyFrame(schema={"exchange": pl.String, "symbol": pl.String, "metric": pl.String, "ts": pl.Int64, "field": pl.String, "value": pl.Float64})
+        )
+        raw_rubik = (
+            self.catalog.scan("rubik", lookback, ["metric", "ccy", "instId", "ts", "field", "value"])
+            if rubik_files
+            else pl.LazyFrame(schema={"metric": pl.String, "ccy": pl.String, "instId": pl.String, "ts": pl.Int64, "field": pl.String, "value": pl.Float64})
+        )
+
+        binance_sym = f"{base}USDT"
+        okx_series = (
+            raw_rubik.filter((pl.col("metric") == "long_short_account_ratio") & (pl.col("field") == "ratio") & (pl.col("ccy") == base))
+            .select(["ts", pl.col("value")])
+            .collect()
+        )
+        binance_global = (
+            raw_pos.filter((pl.col("exchange") == BINANCE) & (pl.col("symbol") == binance_sym) & (pl.col("metric") == "global_long_short_account_ratio") & (pl.col("field") == "longShortRatio"))
+            .select(["ts", pl.col("value")])
+            .collect()
+        )
+        binance_top = (
+            raw_pos.filter((pl.col("exchange") == BINANCE) & (pl.col("symbol") == binance_sym) & (pl.col("metric") == "top_trader_position_ratio") & (pl.col("field") == "longShortRatio"))
+            .select(["ts", pl.col("value")])
+            .collect()
+        )
+        bybit_buy = (
+            raw_pos.filter((pl.col("exchange") == BYBIT) & (pl.col("symbol") == binance_sym) & (pl.col("metric") == "account_ratio") & (pl.col("field") == "buyRatio"))
+            .select(["ts", pl.col("value")])
+            .collect()
+        )
+
+        series_map = [
+            ("okx_account_ratio", okx_series),
+            ("binance_global_account_ratio", binance_global),
+            ("binance_top_trader_position_ratio", binance_top),
+            ("bybit_buy_ratio", bybit_buy),
+        ]
+        start_ms = aligned.start_ms
+        frame = grid
+        for name, s_df in series_map:
+            if not s_df.is_empty():
+                b = (
+                    s_df.sort("ts")
+                    .with_columns(pl.max_horizontal(pl.col("ts") // every_ms * every_ms, pl.lit(start_ms)).alias("bucket"))
+                    .group_by("bucket")
+                    .agg(pl.col("value").last().alias(name))
+                )
+                frame = frame.join(b, on="bucket", how="left").with_columns(pl.col(name).forward_fill())
+            else:
+                frame = frame.with_columns(pl.lit(None, dtype=pl.Float64).alias(name))
+
+        return frame.select(_to_time(), *cols)
+
     def bars(
         self,
         market: MarketLike,
@@ -659,10 +836,34 @@ class MarketDataLoader:
             weight = pl.sum_horizontal([pl.when(r).then(pl.col(f"oi_usd_{v}")) for v, r in zip(weighted, reported)])
             value = pl.sum_horizontal([pl.when(r).then(pl.col(f"funding_rate_{v}") * pl.col(f"oi_usd_{v}")) for v, r in zip(weighted, reported)])
             frame = frame.with_columns(pl.when(weight > 0).then(value / weight).alias("funding_rate_oiw"))
+
+        spot = self.spot_trade_bars(m, interval, time_range)
+        frame = frame.join(spot, on="time", how="left", maintain_order="left")
+        if "index_px_okx" in frame.columns and "coinbase_vwap" in frame.columns:
+            frame = frame.with_columns(
+                pl.when(
+                    pl.col("coinbase_vwap").is_not_null()
+                    & pl.col("index_px_okx").is_not_null()
+                    & (pl.col("index_px_okx") > 0)
+                )
+                .then(((pl.col("coinbase_vwap") / pl.col("index_px_okx")) - 1.0) * 1e4)
+                .otherwise(None)
+                .alias("coinbase_premium_bps")
+            ).drop("coinbase_vwap")
+        else:
+            frame = frame.with_columns(pl.lit(None, dtype=pl.Float64).alias("coinbase_premium_bps")).drop("coinbase_vwap")
+
         return frame
 
-    def book_levels(self, market: MarketLike, time_range: TimeRange, source: str = "depth", min_usd: float = BOOK_FLOOR_USD) -> pl.DataFrame:
-        """OKX order book levels worth at least ``min_usd`` (cached floor ``BOOK_FLOOR_USD``).
+    def book_levels(
+        self,
+        market: MarketLike,
+        time_range: TimeRange,
+        source: str = "depth",
+        min_usd: float = BOOK_FLOOR_USD,
+        venue: str = OKX,
+    ) -> pl.DataFrame:
+        """Order book levels worth at least ``min_usd`` for the specified venue (OKX, Binance, Bybit).
 
         ``source`` is ``depth`` (400 levels every 5 s) or ``book_full`` (5000 levels every 60 s).
         Columns: ts, side (bid/ask), px, size (base), usd.
@@ -671,14 +872,32 @@ class MarketDataLoader:
             raise ValueError("source must be 'depth' or 'book_full'")
         if min_usd < BOOK_FLOOR_USD:
             raise ValueError(f"min_usd below the cached floor {BOOK_FLOOR_USD:,.0f} USD")
-        m = self.market(market, [OKX])
-        return (
-            self.cache.scan(f"{source}_levels", time_range, [(OKX, m.okx_inst)])
-            .filter(pl.col("usd") >= min_usd)
-            .select("ts", "side", "px", "size", "usd")
-            .sort("ts", "side", "px")
-            .collect()
-        )
+        venue_lower = venue.lower()
+        if venue_lower == OKX:
+            m = self.market(market, [OKX])
+            return (
+                self.cache.scan(f"{source}_levels", time_range, [(OKX, m.okx_inst)])
+                .filter(pl.col("usd") >= min_usd)
+                .select("ts", "side", "px", "size", "usd")
+                .sort("ts", "side", "px")
+                .collect()
+            )
+        elif venue_lower in (BINANCE, BYBIT):
+            m = self.market(market)
+            sym = m.symbol(venue_lower)
+            if not sym:
+                return pl.DataFrame(
+                    schema={"ts": pl.Int64, "side": pl.String, "px": pl.Float64, "size": pl.Float64, "usd": pl.Float64}
+                )
+            return (
+                self.cache.scan("x_depth_levels", time_range, [(venue_lower, sym)])
+                .filter(pl.col("usd") >= min_usd)
+                .select("ts", "side", "px", "size", "usd")
+                .sort("ts", "side", "px")
+                .collect()
+            )
+        else:
+            raise ValueError(f"Unknown venue '{venue}': must be 'okx', 'binance', or 'bybit'")
 
     def book_views(self, market: MarketLike, time_range: TimeRange, source: str = "depth") -> pl.DataFrame:
         """Per OKX snapshot: best bid/ask and the deepest visible price per side (``bid_far``/``ask_far``)."""
