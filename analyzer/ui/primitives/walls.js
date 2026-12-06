@@ -16,46 +16,51 @@ class WallsPaneRenderer {
 
       for (let i = 0; i < this._walls.length; i++) {
         const item = this._walls[i];
-        const { x0, x1, y, role, status } = item;
+        const { x0, x1, y, role, status, wall } = item;
 
         ctx.save();
         ctx.beginPath();
 
-        let baseColor = role === 'support' ? '#26a69a' : '#ef5350';
-        let lineWidth = 2.0;
+        let baseColor = role === 'support' ? '#10b981' : '#f43f5e';
+        const peakUsd = wall && wall.peak_usd ? Number(wall.peak_usd) : 1500000;
+        const sizeBoost = Math.min(0.6, Math.max(0, Math.log10(peakUsd / 1500000) * 0.6));
+        let lineWidth = 1.4 + sizeBoost;
+        ctx.globalAlpha = 0.72;
 
         switch (status) {
           case 'ABSORBED':
-            lineWidth = 3.5;
-            ctx.shadowColor = baseColor;
-            ctx.shadowBlur = 6 * hRatio;
+            lineWidth = 2.0 + sizeBoost;
+            ctx.globalAlpha = 0.88;
             break;
           case 'ACTIVE':
-            lineWidth = 2.5;
-            ctx.shadowColor = baseColor;
-            ctx.shadowBlur = 4 * hRatio;
+            lineWidth = 1.6 + sizeBoost;
+            ctx.globalAlpha = 0.76;
             break;
           case 'BROKEN':
-            lineWidth = 1.8;
-            ctx.setLineDash([6 * hRatio, 4 * hRatio]);
+            lineWidth = 1.1;
+            ctx.globalAlpha = 0.45;
+            ctx.setLineDash([5 * hRatio, 4 * hRatio]);
             break;
           case 'SPOOFED':
           case 'FADED_AT_TOUCH':
-            baseColor = '#ba68c8';
-            lineWidth = 2.0;
+            baseColor = '#a855f7';
+            lineWidth = 1.25;
+            ctx.globalAlpha = 0.58;
             ctx.setLineDash([2 * hRatio, 3 * hRatio]);
             break;
           case 'MOVED':
-            baseColor = '#78909c';
-            lineWidth = 1.5;
-            ctx.setLineDash([4 * hRatio, 4 * hRatio]);
+            baseColor = '#64748b';
+            lineWidth = 1.0;
+            ctx.globalAlpha = 0.42;
+            ctx.setLineDash([3 * hRatio, 3 * hRatio]);
             break;
           case 'OUT_OF_VIEW':
             lineWidth = 1.0;
-            ctx.globalAlpha = 0.4;
+            ctx.globalAlpha = 0.24;
             break;
           default:
-            lineWidth = 1.5;
+            lineWidth = 1.2;
+            ctx.globalAlpha = 0.55;
             break;
         }
 
@@ -80,24 +85,44 @@ class WallsPaneView {
   constructor(source) {
     this._source = source;
     this._rendered = [];
+    this._lastSig = null;
   }
 
   zOrder() {
     return 'normal';
   }
 
+  invalidate() {
+    this._lastSig = null;
+  }
+
   update() {
     const chart = this._source.chart;
     const series = this._source.series;
     const walls = this._source.walls;
+    const anchor = this._source.anchor;
 
-    this._rendered = [];
-    if (!chart || !series || !walls || walls.length === 0) return;
+    if (!chart || !series || !walls || walls.length === 0) {
+      this._rendered = [];
+      this._lastSig = null;
+      return;
+    }
 
     const timeScale = chart.timeScale();
     const visibleRange = timeScale.getVisibleRange();
     const visFrom = visibleRange ? visibleRange.from : -Infinity;
     const visTo = visibleRange ? visibleRange.to : Infinity;
+    const xRef0 = timeScale.logicalToCoordinate(0);
+    const xRef1 = timeScale.logicalToCoordinate(100);
+    const refPx = walls[0].px || 1000;
+    const yRef0 = series.priceToCoordinate(refPx);
+    const yRef1 = series.priceToCoordinate(refPx * 1.1);
+    const sig = `${this._source._wallsVersion}|${this._source._filterVersion}|${anchor ? anchor.first : ''}|${anchor ? anchor.step : ''}|${visFrom}|${visTo}|${xRef0}|${xRef1}|${yRef0}|${yRef1}`;
+    if (this._lastSig === sig) {
+      return;
+    }
+    this._lastSig = sig;
+    this._rendered = [];
 
     for (let i = 0; i < walls.length; i++) {
       const w = walls[i];
@@ -119,8 +144,8 @@ class WallsPaneView {
       const y = series.priceToCoordinate(w.px);
       if (y === null) continue;
 
-      let x0 = timeToX(timeScale, this._source.anchor, tStart);
-      let x1 = timeToX(timeScale, this._source.anchor, tEnd);
+      let x0 = timeToX(timeScale, anchor, tStart);
+      let x1 = timeToX(timeScale, anchor, tEnd);
       if (x0 === null || x1 === null) continue;
       if (x1 < x0) {
         const tmp = x0;
@@ -155,6 +180,8 @@ export class WallsPrimitive {
     this.minUsd = 1500000;
     this.filterStatuses = null;
     this.tooltipElement = tooltipElement;
+    this._wallsVersion = 0;
+    this._filterVersion = 0;
     this._paneView = new WallsPaneView(this);
     this._requestUpdate = null;
     this._mouseHandler = null;
@@ -162,22 +189,29 @@ export class WallsPrimitive {
 
   setWalls(walls) {
     this.walls = walls || [];
+    this._wallsVersion++;
+    this._paneView.invalidate();
     this.requestUpdate();
   }
 
   setVisible(visible) {
     this.visible = visible;
+    this._paneView.invalidate();
     this.requestUpdate();
   }
 
   setAnchor(anchor) {
     this.anchor = anchor;
+    this._wallsVersion++;
+    this._paneView.invalidate();
     this.requestUpdate();
   }
 
   setFilter(minUsd, statuses) {
     this.minUsd = minUsd;
     this.filterStatuses = statuses && statuses.length > 0 ? new Set(statuses) : null;
+    this._filterVersion++;
+    this._paneView.invalidate();
     this.requestUpdate();
   }
 
@@ -204,6 +238,7 @@ export class WallsPrimitive {
   updateAllViews() {
     if (!this.visible) {
       this._paneView._rendered = [];
+      this._paneView.invalidate();
       return;
     }
     this._paneView.update();
@@ -219,6 +254,10 @@ export class WallsPrimitive {
     if (!container) return;
 
     this._mouseHandler = (e) => {
+      if (e.buttons !== 0) {
+        this.hideTooltip();
+        return;
+      }
       if (!this.visible || this._paneView._rendered.length === 0) {
         this.hideTooltip();
         return;
@@ -290,6 +329,7 @@ export class WallsPrimitive {
       </div>
     `;
 
+    this.tooltipElement.dataset.owner = 'wall';
     this.tooltipElement.style.display = 'block';
     const tWidth = 260;
     const tHeight = 140;
@@ -309,8 +349,9 @@ export class WallsPrimitive {
   }
 
   hideTooltip() {
-    if (this.tooltipElement) {
+    if (this.tooltipElement && (!this.tooltipElement.dataset.owner || this.tooltipElement.dataset.owner === 'wall')) {
       this.tooltipElement.style.display = 'none';
+      this.tooltipElement.dataset.owner = '';
     }
   }
 }

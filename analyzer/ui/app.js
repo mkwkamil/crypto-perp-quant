@@ -9,7 +9,7 @@ class App {
     this.state = {
       inst: 'BTC',
       interval: '5m',
-      range: '12h',
+      range: 'all',
       walls: true,
       heatmap: true,
       news: true,
@@ -50,6 +50,10 @@ class App {
       posBinanceGlobal: document.getElementById('pos-binance-global'),
       posBinanceTop: document.getElementById('pos-binance-top'),
       posBybit: document.getElementById('pos-bybit'),
+      posBarOkx: document.getElementById('pos-bar-okx'),
+      posBarBinanceGlobal: document.getElementById('pos-bar-binance-global'),
+      posBarBinanceTop: document.getElementById('pos-bar-binance-top'),
+      posBarBybit: document.getElementById('pos-bar-bybit'),
       positioningBoxHeader: document.getElementById('positioning-box-header'),
       positioningContent: document.getElementById('positioning-content'),
       posCollapseIcon: document.getElementById('pos-collapse-icon'),
@@ -74,7 +78,6 @@ class App {
     const params = new URLSearchParams(hash);
     if (params.has('inst')) this.state.inst = params.get('inst');
     if (params.has('interval')) this.state.interval = params.get('interval');
-    if (params.has('range')) this.state.range = params.get('range');
     if (params.has('walls')) this.state.walls = params.get('walls') === '1';
     if (params.has('heatmap')) this.state.heatmap = params.get('heatmap') === '1';
     if (params.has('news')) this.state.news = params.get('news') === '1';
@@ -90,7 +93,6 @@ class App {
     const params = new URLSearchParams({
       inst: this.state.inst,
       interval: this.state.interval,
-      range: this.state.range,
       walls: this.state.walls ? '1' : '0',
       heatmap: this.state.heatmap ? '1' : '0',
       news: this.state.news ? '1' : '0',
@@ -119,6 +121,7 @@ class App {
       this.dom.tooltip,
       (barTime) => {
         this.newsManager.filterByBarTime(barTime);
+        this._syncDockButton();
       }
     );
 
@@ -136,6 +139,13 @@ class App {
       this.dom.groupHeatmapVenue.querySelectorAll('.btn-tab').forEach(b => {
         b.classList.toggle('active', b.getAttribute('data-venue') === this.state.heatmap_venue);
       });
+    }
+    this._syncDockButton();
+  }
+
+  _syncDockButton() {
+    if (this.dom.btnTogglePanel && this.dom.sidePanel) {
+      this.dom.btnTogglePanel.classList.toggle('active', !this.dom.sidePanel.classList.contains('collapsed'));
     }
   }
 
@@ -156,15 +166,17 @@ class App {
       });
     });
 
-    this.dom.rangeGroup.querySelectorAll('.btn-tab').forEach(btn => {
-      btn.addEventListener('click', () => {
-        this.dom.rangeGroup.querySelectorAll('.btn-tab').forEach(b => b.classList.remove('active'));
-        btn.classList.add('active');
-        this.state.range = btn.getAttribute('data-val');
-        this._syncHash();
-        this.loadData();
+    if (this.dom.rangeGroup) {
+      this.dom.rangeGroup.querySelectorAll('.btn-tab').forEach(btn => {
+        btn.addEventListener('click', () => {
+          this.dom.rangeGroup.querySelectorAll('.btn-tab').forEach(b => b.classList.remove('active'));
+          btn.classList.add('active');
+          this.state.range = btn.getAttribute('data-val');
+          this._syncHash();
+          this.loadData();
+        });
       });
-    });
+    }
 
     this.dom.toggleWalls.addEventListener('change', (e) => {
       this.state.walls = e.target.checked;
@@ -222,12 +234,7 @@ class App {
           btn.classList.add('active');
           this.state.heatmap_venue = btn.getAttribute('data-venue');
           this._syncHash();
-          if (this.state.heatmap_venue !== 'okx') {
-            this.showToast(`Heatmapa ${this.state.heatmap_venue.toUpperCase()}: ściany L2 są dostępne tylko na OKX.`, 'info');
-          }
-          if (this.state.heatmap) {
-            this.loadData();
-          }
+          this.loadData();
         });
       });
     }
@@ -257,12 +264,14 @@ class App {
       e.preventDefault();
       e.stopPropagation();
       this.dom.sidePanel.classList.toggle('collapsed');
+      this._syncDockButton();
     });
 
     this.dom.btnCloseSidePanel.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
       this.dom.sidePanel.classList.add('collapsed');
+      this._syncDockButton();
     });
   }
 
@@ -289,6 +298,7 @@ class App {
       } else if (key === 'N') {
         e.preventDefault();
         this.dom.sidePanel.classList.toggle('collapsed');
+        this._syncDockButton();
       }
     });
   }
@@ -334,9 +344,11 @@ class App {
       btn.classList.toggle('active', btn.getAttribute('data-val') === this.state.interval);
     });
 
-    this.dom.rangeGroup.querySelectorAll('.btn-tab').forEach(btn => {
-      btn.classList.toggle('active', btn.getAttribute('data-val') === this.state.range);
-    });
+    if (this.dom.rangeGroup) {
+      this.dom.rangeGroup.querySelectorAll('.btn-tab').forEach(btn => {
+        btn.classList.toggle('active', btn.getAttribute('data-val') === this.state.range);
+      });
+    }
   }
 
   _populateInstruments(instData) {
@@ -403,7 +415,7 @@ class App {
       switch (key) {
         case 'bars':
           barTimes = (val.rows || []).map(r => r.time);
-          this.chart.setBars(val.data, val.rows);
+          this.chart.setBars(val.data, val.rows, !isAuto);
           if (val.data && val.data.meta && val.data.meta.latest_data_ms) {
             this.dom.dataClock.textContent = `Dane do: ${formatTimeUTC(Math.floor(val.data.meta.latest_data_ms / 1000))}`;
           }
@@ -413,7 +425,7 @@ class App {
           break;
         case 'walls':
           this.chart.setWalls(val.rows);
-          this.newsManager.setWallsSummary(val.rows);
+          this.newsManager.setWallsSummary(val.rows, this.state.heatmap_venue);
           break;
         case 'news':
           this.newsManager.setData(val.rows, barTimes, this.intervalSeconds);
@@ -456,20 +468,52 @@ class App {
   }
 
   _updatePositioning(rows) {
+    const resetBar = (barEl) => {
+      if (barEl) barEl.style.width = '50%';
+    };
     if (!rows || !rows.length) {
       if (this.dom.posOkx) this.dom.posOkx.textContent = '—';
       if (this.dom.posBinanceGlobal) this.dom.posBinanceGlobal.textContent = '—';
       if (this.dom.posBinanceTop) this.dom.posBinanceTop.textContent = '—';
       if (this.dom.posBybit) this.dom.posBybit.textContent = '—';
+      resetBar(this.dom.posBarOkx);
+      resetBar(this.dom.posBarBinanceGlobal);
+      resetBar(this.dom.posBarBinanceTop);
+      resetBar(this.dom.posBarBybit);
       return;
     }
     const latest = rows[rows.length - 1];
     const fmt = (v) => (v !== null && v !== undefined ? Number(v).toFixed(2) : '—');
     const fmtPct = (v) => (v !== null && v !== undefined ? `${(Number(v) * 100).toFixed(1)}%` : '—');
+    const setRatioBar = (barEl, val) => {
+      if (!barEl) return;
+      if (val === null || val === undefined || Number(val) <= 0) {
+        barEl.style.width = '50%';
+        return;
+      }
+      const r = Number(val);
+      const pct = Math.min(100, Math.max(0, (r / (1 + r)) * 100));
+      barEl.style.width = `${pct.toFixed(1)}%`;
+    };
+    const setBuyBar = (barEl, val) => {
+      if (!barEl) return;
+      if (val === null || val === undefined) {
+        barEl.style.width = '50%';
+        return;
+      }
+      const pct = Math.min(100, Math.max(0, Number(val) * 100));
+      barEl.style.width = `${pct.toFixed(1)}%`;
+    };
+
     if (this.dom.posOkx) this.dom.posOkx.textContent = fmt(latest.okx_account_ratio);
     if (this.dom.posBinanceGlobal) this.dom.posBinanceGlobal.textContent = fmt(latest.binance_global_account_ratio);
     if (this.dom.posBinanceTop) this.dom.posBinanceTop.textContent = fmt(latest.binance_top_trader_position_ratio);
     if (this.dom.posBybit) this.dom.posBybit.textContent = fmtPct(latest.bybit_buy_ratio);
+
+    setRatioBar(this.dom.posBarOkx, latest.okx_account_ratio);
+    setRatioBar(this.dom.posBarBinanceGlobal, latest.binance_global_account_ratio);
+    setRatioBar(this.dom.posBarBinanceTop, latest.binance_top_trader_position_ratio);
+    setBuyBar(this.dom.posBarBybit, latest.bybit_buy_ratio);
   }
 
   showToast(message, type = 'info') {

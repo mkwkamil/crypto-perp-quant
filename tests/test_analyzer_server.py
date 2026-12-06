@@ -623,5 +623,111 @@ class AnalyzerServerTest(unittest.TestCase):
         self.assertIn("Invalid venue", err_payload["error"])
 
 
+class MultiVenueWallsServerTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.tmp = Path(tempfile.mkdtemp(prefix="analyzer_mv_walls_test_"))
+        cls.data_dir = cls.tmp / "data"
+        cls.cache_dir = cls.tmp / "cache"
+        cls.data_dir.mkdir(parents=True, exist_ok=True)
+
+        (cls.data_dir / "instruments.json").write_text(json.dumps({"BTC-USDT-SWAP": {"ctVal": "0.01"}}))
+
+        trades = [
+            _trade(1, 100.0, 1.0, "buy", T0 + 1 * SEC),
+            _trade(2, 100.5, 1.0, "buy", T0 + 120 * SEC),
+        ]
+        _write_parquet(cls.data_dir, "trades", trades, 0)
+
+        x_trades = [
+            _x_trade("binance", "BTCUSDT", 1, 99.0, 2.0, "buy", T0 + 5 * SEC),
+            _x_trade("binance", "BTCUSDT", 2, 96.0, 10_000.0, "sell", T0 + 25 * SEC),
+            _x_trade("binance", "BTCUSDT", 3, 98.5, 2.0, "buy", T0 + 90 * SEC),
+            _x_trade("binance", "BTCUSDT", 4, 99.5, 2.0, "buy", T0 + 120 * SEC),
+            _x_trade("bybit", "BTCUSDT", 10, 99.5, 2.0, "buy", T0 + 5 * SEC),
+            _x_trade("bybit", "BTCUSDT", 11, 100.0, 2.0, "buy", T0 + 90 * SEC),
+        ]
+        _write_parquet(cls.data_dir, "x_trades", x_trades, 0)
+
+        x_depth_rows = []
+        for idx, t_sec in enumerate((10, 20, 30, 40, 60, 80)):
+            ts = T0 + t_sec * SEC
+            binance_bids = [["99.0", "100.0"], ["96.0", "25000.0"]] if t_sec <= 40 else [["99.0", "100.0"], ["95.0", "100.0"]]
+            bybit_bids = [["99.0", "100.0"], ["96.5", "30000.0"]]
+            x_depth_rows.append(
+                {
+                    "exchange": "binance",
+                    "symbol": "BTCUSDT",
+                    "ts": ts,
+                    "local_ts": ts + 5,
+                    "update_id": idx + 1,
+                    "book_epoch": 1,
+                    "best_bid": 99.0,
+                    "best_ask": 101.0,
+                    "bid_levels": len(binance_bids),
+                    "ask_levels": 1,
+                    "view_bid_px": float(binance_bids[-1][0]),
+                    "view_ask_px": 101.0,
+                    "exact_bid_px": float(binance_bids[-1][0]),
+                    "exact_ask_px": 101.0,
+                    "bids": binance_bids,
+                    "asks": [["101.0", "100.0"]],
+                }
+            )
+            x_depth_rows.append(
+                {
+                    "exchange": "bybit",
+                    "symbol": "BTCUSDT",
+                    "ts": ts,
+                    "local_ts": ts + 5,
+                    "update_id": idx + 100,
+                    "book_epoch": 1,
+                    "best_bid": 99.0,
+                    "best_ask": 101.0,
+                    "bid_levels": len(bybit_bids),
+                    "ask_levels": 1,
+                    "view_bid_px": 96.5,
+                    "view_ask_px": 101.0,
+                    "exact_bid_px": 96.5,
+                    "exact_ask_px": 101.0,
+                    "bids": bybit_bids,
+                    "asks": [["101.0", "100.0"]],
+                }
+            )
+        _write_parquet(cls.data_dir, "x_depth", x_depth_rows, 0)
+
+        cls.loader = MarketDataLoader(data_dir=cls.data_dir, cache_dir=cls.cache_dir)
+        cls.server = AnalyzerServer(("127.0.0.1", 8080), loader=cls.loader, bind_and_activate=False)
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def _get_json(self, path: str) -> tuple[int, dict, dict]:
+        raw_req = f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".encode("utf-8")
+        sock = FakeSocket(raw_req)
+        AnalyzerApiHandler(sock, ("127.0.0.1", 54321), self.server)
+        header_part, _, body = sock.output.getvalue().partition(b"\r\n\r\n")
+        status = int(header_part.split(b"\r\n")[0].decode("latin-1").split()[1])
+        return status, {}, json.loads(body.decode("utf-8")) if body else {}
+
+    def test_walls_multi_venue(self) -> None:
+        st_bin, _, bin_payload = self._get_json("/api/walls?inst=BTC&range=all&min_usd=1000000&venue=binance")
+        self.assertEqual(st_bin, 200)
+        self.assertTrue(len(bin_payload["wall_id"]) >= 1)
+        self.assertEqual(bin_payload["px"][0], 96.0)
+        self.assertEqual(bin_payload["status"][0], "ABSORBED")
+
+        st_byb, _, byb_payload = self._get_json("/api/walls?inst=BTC&range=all&min_usd=1000000&venue=bybit")
+        self.assertEqual(st_byb, 200)
+        self.assertTrue(len(byb_payload["wall_id"]) >= 1)
+        self.assertEqual(byb_payload["px"][0], 96.5)
+        self.assertEqual(byb_payload["status"][0], "ACTIVE")
+
+        st_err, _, err_payload = self._get_json("/api/walls?inst=BTC&range=all&venue=kraken")
+        self.assertEqual(st_err, 400)
+        self.assertIn("Invalid venue", err_payload["error"])
+
+
 if __name__ == "__main__":
     unittest.main()

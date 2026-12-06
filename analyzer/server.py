@@ -564,7 +564,11 @@ class AnalyzerApiHandler(http.server.BaseHTTPRequestHandler):
         statuses_str = query.get("statuses", [None])[0]
         limit_str = query.get("limit", ["500"])[0]
         min_life_str = query.get("min_life_s", ["0"])[0]
+        venue = query.get("venue", ["okx"])[0].lower()
         allowed_statuses = self._parse_wall_statuses(statuses_str)
+
+        if venue not in ("okx", "binance", "bybit"):
+            raise ValueError(f"Invalid venue '{venue}': must be 'okx', 'binance', or 'bybit'")
 
         try:
             min_usd = float(min_usd_str)
@@ -590,7 +594,7 @@ class AnalyzerApiHandler(http.server.BaseHTTPRequestHandler):
         tr = self.loader.resolve_range(range_val, end_val)
 
         def _compute() -> Dict[str, Any]:
-            walls = self.feature_engine.walls(inst, tr, WallConfig(min_usd=min_usd))
+            walls = self.feature_engine.walls(inst, tr, WallConfig(min_usd=min_usd), venue=venue)
             if walls.is_empty():
                 empty_cols = [
                     "wall_id", "track_id", "side", "role", "status", "px",

@@ -899,17 +899,34 @@ class MarketDataLoader:
         else:
             raise ValueError(f"Unknown venue '{venue}': must be 'okx', 'binance', or 'bybit'")
 
-    def book_views(self, market: MarketLike, time_range: TimeRange, source: str = "depth") -> pl.DataFrame:
-        """Per OKX snapshot: best bid/ask and the deepest visible price per side (``bid_far``/``ask_far``)."""
+    def book_views(self, market: MarketLike, time_range: TimeRange, source: str = "depth", venue: str = OKX) -> pl.DataFrame:
+        """Per snapshot: best bid/ask and deepest visible price per side (``bid_far``/``ask_far``)."""
         if source not in ("depth", "book_full"):
             raise ValueError("source must be 'depth' or 'book_full'")
-        m = self.market(market, [OKX])
-        return (
-            self.cache.scan(f"{source}_views", time_range, [(OKX, m.okx_inst)])
-            .select("ts", "best_bid", "best_ask", "bid_far", "ask_far")
-            .sort("ts")
-            .collect()
-        )
+        venue_lower = venue.lower()
+        if venue_lower == OKX:
+            m = self.market(market, [OKX])
+            return (
+                self.cache.scan(f"{source}_views", time_range, [(OKX, m.okx_inst)])
+                .select("ts", "best_bid", "best_ask", "bid_far", "ask_far")
+                .sort("ts")
+                .collect()
+            )
+        elif venue_lower in (BINANCE, BYBIT):
+            m = self.market(market)
+            sym = m.symbol(venue_lower)
+            if not sym:
+                return pl.DataFrame(
+                    schema={"ts": pl.Int64, "best_bid": pl.Float64, "best_ask": pl.Float64, "bid_far": pl.Float64, "ask_far": pl.Float64}
+                )
+            return (
+                self.cache.scan("x_depth_views", time_range, [(venue_lower, sym)])
+                .select("ts", "best_bid", "best_ask", "bid_far", "ask_far")
+                .sort("ts")
+                .collect()
+            )
+        else:
+            raise ValueError(f"Unknown venue '{venue}': must be 'okx', 'binance', or 'bybit'")
 
     def coverage(self) -> pl.DataFrame:
         """Per-stream inventory: days, files, size, first/last flush and outages of dense streams."""

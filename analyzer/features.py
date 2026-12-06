@@ -13,7 +13,7 @@ import polars as pl
 
 from .cache import BOOK_FLOOR_USD
 from .catalog import TimeRange
-from .config import OKX, contract_value, duration_ms
+from .config import BINANCE, BYBIT, OKX, contract_value, duration_ms
 from .loader import MarketDataLoader, MarketLike
 
 logger = logging.getLogger("analyzer.features")
@@ -173,36 +173,67 @@ class FeatureEngine:
 
     loader: MarketDataLoader = field(default_factory=MarketDataLoader)
 
-    def _price_path(self, inst: str, time_range: TimeRange) -> pl.DataFrame:
-        """1-second OKX trade path of ``inst``: bucket, high, low, close."""
+    def _price_path(self, inst: str, time_range: TimeRange, venue: str = OKX) -> pl.DataFrame:
+        """1-second trade path of ``inst`` on ``venue``: bucket, high, low, close."""
+        kind = "trades" if venue == OKX else "x_trades"
         return (
-            self.loader.cache.scan("trades", time_range, [(OKX, inst)])
+            self.loader.cache.scan(kind, time_range, [(venue, inst)])
             .select("bucket", "high", "low", "close")
             .sort("bucket")
             .collect()
         )
 
-    def walls(self, market: MarketLike, time_range: TimeRange, config: WallConfig = WallConfig()) -> pl.DataFrame:
-        """Liquidity wall episodes on the OKX book overlapping ``time_range`` (``WALL_SCHEMA``)."""
-        m = self.loader.market(market, ["okx"])
-        inst = m.okx_inst
+    def walls(
+        self,
+        market: MarketLike,
+        time_range: TimeRange,
+        config: WallConfig = WallConfig(),
+        venue: str = OKX,
+    ) -> pl.DataFrame:
+        """Liquidity wall episodes on the ``venue`` book overlapping ``time_range`` (``WALL_SCHEMA``)."""
+        venue_lower = venue.lower()
+        if venue_lower not in (OKX, BINANCE, BYBIT):
+            raise ValueError(f"Unknown venue '{venue}': must be 'okx', 'binance', or 'bybit'")
         settle_ms = int(config.close_search_s * 1000) if config.resolve_after_range else 0
         scan = TimeRange(max(time_range.start_ms - int(config.lookback_s * 1000), 0), time_range.end_ms + settle_ms)
         keep_usd = config.min_usd * config.keep_ratio
-        levels = pl.concat(
-            [
-                self.loader.cache.scan(f"{s}_levels", scan, [(OKX, inst)]).with_columns(pl.lit(s).alias("source"))
-                for s in config.sources
-            ],
-            how="vertical",
-        ).filter(pl.col("usd") >= keep_usd).select("ts", "side", "px", "usd", "source").collect()
-        views = pl.concat(
-            [
-                self.loader.cache.scan(f"{s}_views", scan, [(OKX, inst)]).with_columns(pl.lit(s).alias("source"))
-                for s in config.sources
-            ],
-            how="vertical",
-        ).select("ts", "source", "bid_far", "ask_far").sort("ts").collect().with_row_index("vi")
+        if venue_lower == OKX:
+            m = self.loader.market(market, [OKX])
+            inst = m.okx_inst
+            levels = pl.concat(
+                [
+                    self.loader.cache.scan(f"{s}_levels", scan, [(OKX, inst)]).with_columns(pl.lit(s).alias("source"))
+                    for s in config.sources
+                ],
+                how="vertical",
+            ).filter(pl.col("usd") >= keep_usd).select("ts", "side", "px", "usd", "source").collect()
+            views = pl.concat(
+                [
+                    self.loader.cache.scan(f"{s}_views", scan, [(OKX, inst)]).with_columns(pl.lit(s).alias("source"))
+                    for s in config.sources
+                ],
+                how="vertical",
+            ).select("ts", "source", "bid_far", "ask_far").sort("ts").collect().with_row_index("vi")
+        else:
+            m = self.loader.market(market)
+            inst = m.symbol(venue_lower)
+            if not inst:
+                return pl.DataFrame(schema=WALL_SCHEMA)
+            levels = (
+                self.loader.cache.scan("x_depth_levels", scan, [(venue_lower, inst)])
+                .with_columns(pl.lit("x_depth").alias("source"))
+                .filter(pl.col("usd") >= keep_usd)
+                .select("ts", "side", "px", "usd", "source")
+                .collect()
+            )
+            views = (
+                self.loader.cache.scan("x_depth_views", scan, [(venue_lower, inst)])
+                .with_columns(pl.lit("x_depth").alias("source"))
+                .select("ts", "source", "bid_far", "ask_far")
+                .sort("ts")
+                .collect()
+                .with_row_index("vi")
+            )
         if levels.is_empty() or views.is_empty():
             return pl.DataFrame(schema=WALL_SCHEMA)
         data_end = int(views["ts"].max())
@@ -271,8 +302,8 @@ class FeatureEngine:
         episodes = episodes.with_columns(
             (pl.col("side") + ":" + pl.col("px").cast(pl.String) + ":" + pl.col("start_ts").cast(pl.String)).alias("wall_id")
         )
-        reach = self._wall_price_context(inst, episodes, scan, config)
-        executed = self._wall_executions(inst, episodes, scan)
+        reach = self._wall_price_context(inst, episodes, scan, config, venue=venue_lower)
+        executed = self._wall_executions(inst, episodes, scan, venue=venue_lower)
         moves = _link_moves(episodes, config)
         frame = (
             episodes.join(reach, on="wall_id", how="left")
@@ -312,10 +343,17 @@ class FeatureEngine:
         frame = frame.join(_track_ids(frame), on="wall_id", how="left")
         return frame.select([pl.col(c).cast(t) for c, t in WALL_SCHEMA.items()]).sort("start_ts")
 
-    def _wall_price_context(self, inst: str, episodes: pl.DataFrame, scan: TimeRange, config: WallConfig) -> pl.DataFrame:
+    def _wall_price_context(
+        self,
+        inst: str,
+        episodes: pl.DataFrame,
+        scan: TimeRange,
+        config: WallConfig,
+        venue: str = OKX,
+    ) -> pl.DataFrame:
         """Closest approach during the wall's life, break-through after it, and post-end reaction."""
         horizon = int(max(config.break_window_s, 300) * 1000) + 1000
-        path = self._price_path(inst, TimeRange(scan.start_ms, scan.end_ms + horizon))
+        path = self._price_path(inst, TimeRange(scan.start_ms, scan.end_ms + horizon), venue=venue)
         out = episodes.select("wall_id", "side", "px", "start_ts", "last_seen_ts", "eff_end")
         if path.is_empty():
             return out.select("wall_id").with_columns(
@@ -365,16 +403,33 @@ class FeatureEngine:
             reactions.select("wall_id", "reaction_1m_bps", "reaction_5m_bps"), on="wall_id", how="left"
         )
 
-    def _wall_executions(self, inst: str, episodes: pl.DataFrame, scan: TimeRange) -> pl.DataFrame:
+    def _wall_executions(
+        self,
+        inst: str,
+        episodes: pl.DataFrame,
+        scan: TimeRange,
+        venue: str = OKX,
+    ) -> pl.DataFrame:
         """USD executed at exactly the wall price by takers hitting the wall during its life."""
         prices = episodes["px"].unique().to_list()
-        ct = contract_value(inst, self.loader.data_dir)
-        trades = (
-            self.loader.catalog.scan("trades", TimeRange(scan.start_ms, scan.end_ms + 5_000), ["instId", "px", "sz", "side", "ts"])
-            .filter((pl.col("instId") == inst) & pl.col("px").is_in(prices))
-            .select("ts", "px", "side", (pl.col("px") * pl.col("sz") * ct).alias("usd"))
-            .collect()
-        )
+        trades_range = TimeRange(scan.start_ms, scan.end_ms + 5_000)
+        if venue == OKX:
+            ct = contract_value(inst, self.loader.data_dir)
+            trades = (
+                self.loader.catalog.scan("trades", trades_range, ["instId", "px", "sz", "side", "ts"])
+                .filter((pl.col("instId") == inst) & pl.col("px").is_in(prices))
+                .select("ts", "px", "side", (pl.col("px") * pl.col("sz") * ct).alias("usd"))
+                .collect()
+            )
+        elif not self.loader.catalog.files("x_trades", trades_range):
+            trades = pl.DataFrame(schema={"ts": pl.Int64, "px": pl.Float64, "side": pl.String, "usd": pl.Float64})
+        else:
+            trades = (
+                self.loader.catalog.scan("x_trades", trades_range, ["exchange", "symbol", "px", "qty", "side", "ts"])
+                .filter((pl.col("exchange") == venue) & (pl.col("symbol") == inst) & pl.col("px").is_in(prices))
+                .select("ts", "px", "side", (pl.col("px") * pl.col("qty")).alias("usd"))
+                .collect()
+            )
         if trades.is_empty():
             return pl.DataFrame(schema={"wall_id": pl.String, "executed_usd": pl.Float64})
         hitting = pl.when(pl.col("side") == "bid").then(pl.lit("sell")).otherwise(pl.lit("buy"))

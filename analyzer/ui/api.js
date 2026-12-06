@@ -122,6 +122,7 @@ export class ApiClient {
       min_life_s: params.min_life_s ?? 60,
       statuses: params.statuses,
       limit: params.limit ?? 500,
+      venue: params.venue || 'okx',
     };
     const data = await requestJson(this.buildUrl('walls', query), signal);
     const rows = columnarToRows(data);
@@ -244,6 +245,7 @@ export class ApiClient {
           end: params.end,
           min_usd: params.min_wall_usd,
           statuses: params.wall_statuses,
+          venue: params.venue || 'okx',
         }, signal),
       },
       {

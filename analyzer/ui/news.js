@@ -1,4 +1,4 @@
-import { formatBps, formatDeltaUSD, formatTimeUTC, escapeHtml } from './format.js';
+import { formatUSD, formatPercent, formatBps, formatDeltaUSD, formatTimeUTC, escapeHtml } from './format.js';
 
 export function mapNewsToBars(newsList, barTimes, intervalSeconds) {
   if (!newsList || newsList.length === 0 || !barTimes || barTimes.length === 0) {
@@ -59,13 +59,13 @@ export function buildSeriesMarkers(barMap) {
       const sent = (n.sentiment || 'NEUTRAL').toUpperCase();
       const impact = (n.impact || 'MEDIUM').toUpperCase();
 
-      let color = '#4c9aff';
+      let color = '#38bdf8';
       let shape = 'circle';
       if (sent === 'BULLISH') {
-        color = '#26a69a';
+        color = '#10b981';
         shape = 'arrowUp';
       } else if (sent === 'BEARISH') {
-        color = '#ef5350';
+        color = '#f43f5e';
         shape = 'arrowDown';
       }
 
@@ -76,7 +76,7 @@ export function buildSeriesMarkers(barMap) {
         shape,
         text: impact === 'HIGH' ? 'N' : '',
         id: `news_${barTime}`,
-        size: impact === 'HIGH' ? 2 : 1,
+        size: impact === 'HIGH' ? 1 : 0.5,
       });
     } else {
       let bull = 0;
@@ -89,18 +89,18 @@ export function buildSeriesMarkers(barMap) {
         if ((item.impact || '').toUpperCase() === 'HIGH') hasHigh = true;
       }
 
-      let color = '#4c9aff';
-      if (bull > bear) color = '#26a69a';
-      else if (bear > bull) color = '#ef5350';
+      let color = '#38bdf8';
+      if (bull > bear) color = '#10b981';
+      else if (bear > bull) color = '#f43f5e';
 
       markers.push({
         time: barTime,
         position: 'aboveBar',
         color,
         shape: 'circle',
-        text: String(items.length),
+        text: hasHigh ? String(items.length) : '',
         id: `news_${barTime}`,
-        size: hasHigh ? 2 : 1,
+        size: hasHigh ? 1 : 0.5,
       });
     }
   }
@@ -125,10 +125,19 @@ export class NewsManager {
     this.render();
   }
 
-  setWallsSummary(walls) {
+  setWallsSummary(walls, venue = 'okx') {
     if (!this.wallsSummaryElement) return;
+    const totalCount = walls ? walls.length : 0;
+    const venueLabel = escapeHtml(String(venue || 'okx').toUpperCase());
+    const headerHtml = `
+      <div class="side-sec-header">
+        <span class="sec-tag">02 // L2 LIQUIDITY WALLS (${venueLabel})</span>
+        <span class="sec-count">${totalCount}</span>
+      </div>
+    `;
+
     if (!walls || walls.length === 0) {
-      this.wallsSummaryElement.innerHTML = '<span class="text-muted">Brak ścian L2 w zadanym zakresie</span>';
+      this.wallsSummaryElement.innerHTML = `${headerHtml}<span class="text-muted">Brak ścian L2 w zadanym zakresie</span>`;
       return;
     }
 
@@ -138,15 +147,60 @@ export class NewsManager {
     }
 
     const order = ['ACTIVE', 'ABSORBED', 'BROKEN', 'SPOOFED', 'FADED_AT_TOUCH', 'MOVED', 'OUT_OF_VIEW'];
-    let html = '<div class="walls-summary-pills">';
+    let pillsHtml = '<div class="walls-summary-pills">';
     for (const st of order) {
       if (counts[st]) {
         const cls = `status-${st.toLowerCase()}`;
-        html += `<span class="wall-pill ${cls}"><strong>${counts[st]}</strong> ${st}</span>`;
+        pillsHtml += `<span class="wall-pill ${cls}"><strong>${counts[st]}</strong> ${st}</span>`;
       }
     }
-    html += '</div>';
-    this.wallsSummaryElement.innerHTML = html;
+    pillsHtml += '</div>';
+
+    const topWalls = [...walls]
+      .sort((a, b) => Number(b.peak_usd || 0) - Number(a.peak_usd || 0))
+      .slice(0, 6);
+
+    let tableHtml = `
+      <table class="walls-mini-table">
+        <thead>
+          <tr>
+            <th>Side</th>
+            <th>Price</th>
+            <th>Peak</th>
+            <th>Fill</th>
+            <th>Status</th>
+          </tr>
+        </thead>
+        <tbody>
+    `;
+
+    for (const w of topWalls) {
+      const isBid = w.side === 'bid' || w.role === 'support';
+      const sideLabel = isBid ? '<span class="text-green">BID</span>' : '<span class="text-red">ASK</span>';
+      const statusCls = `status-${(w.status || 'active').toLowerCase()}`;
+      const shortStatus = w.status === 'FADED_AT_TOUCH' ? 'FADED' : w.status === 'OUT_OF_VIEW' ? 'OOV' : w.status;
+      tableHtml += `
+        <tr class="wall-row" data-time="${w.start_time}" title="Kliknij, aby wyśrodkować wykres na ścianie">
+          <td>${sideLabel}</td>
+          <td>$${Number(w.px).toLocaleString()}</td>
+          <td>${formatUSD(w.peak_usd)}</td>
+          <td>${formatPercent(w.fill_ratio, 0)}</td>
+          <td><span class="badge ${statusCls}">${escapeHtml(shortStatus)}</span></td>
+        </tr>
+      `;
+    }
+
+    tableHtml += '</tbody></table>';
+    this.wallsSummaryElement.innerHTML = headerHtml + pillsHtml + tableHtml;
+
+    this.wallsSummaryElement.querySelectorAll('.wall-row').forEach(row => {
+      row.addEventListener('click', () => {
+        const t = Number(row.getAttribute('data-time'));
+        if (t && this.onSelectTime) {
+          this.onSelectTime(t);
+        }
+      });
+    });
   }
 
   filterByBarTime(barTime) {
@@ -178,6 +232,11 @@ export class NewsManager {
       `;
     }
 
+    const badge = this.panelElement.querySelector('#news-count-badge');
+    if (badge) {
+      badge.textContent = String(items.length);
+    }
+
     if (items.length === 0) {
       this.panelElement.querySelector('.news-items-container').innerHTML = `
         ${filterBanner}
@@ -194,6 +253,7 @@ export class NewsManager {
       const sent = (n.sentiment || 'NEUTRAL').toUpperCase();
       const impact = (n.impact || 'MEDIUM').toUpperCase();
       const sentClass = sent === 'BULLISH' ? 'badge-buy' : sent === 'BEARISH' ? 'badge-sell' : 'badge-neutral';
+      const cardSentClass = sent === 'BULLISH' ? 'news-bullish' : sent === 'BEARISH' ? 'news-bearish' : 'news-neutral';
       const impactClass = impact === 'HIGH' ? 'impact-high' : 'impact-med';
       const backfillTag = n.backfilled ? '<span class="tag-backfill" title="Archiwalny wpis z historii feedu">z historii feedu</span>' : '';
 
@@ -215,7 +275,7 @@ export class NewsManager {
         : `<span class="news-title-text">${escapeHtml(n.title)}</span>`;
 
       html += `
-        <div class="news-card" data-time="${n.time}">
+        <div class="news-card ${cardSentClass}" data-time="${n.time}">
           <div class="news-meta">
             <span class="news-source">${escapeHtml(n.source || 'News')}</span>
             <span class="news-time">${formatTimeUTC(n.time)}</span>

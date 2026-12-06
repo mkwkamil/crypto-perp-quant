@@ -279,6 +279,21 @@ def _build_book_views(catalog: DataCatalog, files: List[DataFile]) -> pl.LazyFra
     return _select(views.filter(pl.col("best_bid").is_not_null() & pl.col("best_ask").is_not_null()), BOOK_VIEW_SCHEMA)
 
 
+def _build_x_depth_views(catalog: DataCatalog, files: List[DataFile]) -> pl.LazyFrame:
+    """Per external snapshot: best quotes and deepest visible price on each side."""
+    raw = catalog.scan_files(files, ["exchange", "symbol", "ts", "bids", "asks"])
+    views = raw.select(
+        pl.col("exchange").alias("venue"),
+        pl.col("symbol"),
+        "ts",
+        _edge_px("bids", False).alias("best_bid"),
+        _edge_px("asks", False).alias("best_ask"),
+        _edge_px("bids", True).alias("bid_far"),
+        _edge_px("asks", True).alias("ask_far"),
+    )
+    return _select(views.filter(pl.col("best_bid").is_not_null() & pl.col("best_ask").is_not_null()), BOOK_VIEW_SCHEMA)
+
+
 @dataclass(frozen=True)
 class BaseKind:
     stream: str
@@ -301,6 +316,7 @@ BASE_KINDS: Dict[str, BaseKind] = {
     "book_full_levels": BaseKind("book_full", BOOK_LEVEL_SCHEMA, _book_levels_builder(30), "ts"),
     "book_full_views": BaseKind("book_full", BOOK_VIEW_SCHEMA, _build_book_views, "ts"),
     "x_depth_levels": BaseKind("x_depth", BOOK_LEVEL_SCHEMA, _build_x_depth_levels(), "ts"),
+    "x_depth_views": BaseKind("x_depth", BOOK_VIEW_SCHEMA, _build_x_depth_views, "ts"),
 }
 BAR_KINDS = ("trades", "x_trades", "mark_price", "index_price", "funding", "x_ticker", "open_interest", "x_open_interest")
 

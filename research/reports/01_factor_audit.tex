@@ -1,0 +1,268 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=1.8cm]{geometry}
+\usepackage[polish]{babel}
+\usepackage{fontspec}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{tcolorbox}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usepackage{hyperref}
+
+\definecolor{qnavy}{HTML}{0F172A}
+\definecolor{qamber}{HTML}{D97706}
+\definecolor{qgreen}{HTML}{059669}
+\definecolor{qred}{HTML}{E11D48}
+\definecolor{qcyan}{HTML}{0284C7}
+\definecolor{qbg}{HTML}{F8FAFC}
+\definecolor{qborder}{HTML}{CBD5E1}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=qcyan,
+  urlcolor=qcyan,
+  pdftitle={Badanie 01: Mapa Reżimów i Audyt 18 Czynników Mikrostruktury}
+}
+
+\newtcolorbox{quantbox}[2][qcyan]{
+  colback=qbg,
+  colframe=#1,
+  fonttitle=\bfseries\sffamily,
+  title=#2,
+  boxrule=0.8pt,
+  arc=2pt,
+  left=8pt,
+  right=8pt,
+  top=6pt,
+  bottom=6pt
+}
+
+\title{\vspace{-1.2cm}\textbf{\sffamily OKX Quant Research --- Raport \#01}\\
+\Large Mapa Reżimów i Audyt 18 Czynników Mikrostruktury (\textit{Alpha Factor Audit})}
+\author{OKX-agent Quant Workbench \quad|\quad Zbiór: \texttt{2026-11-09} $\rightarrow$ \texttt{2026-12-06} (27.33 dób)}
+\date{6 grudnia 2026}
+
+\begin{document}
+\maketitle
+\tableofcontents
+\vspace{0.4cm}
+
+\begin{quantbox}[qamber]{Cel Badania \#01 i Zasada Pracy}
+Zanim wytrenujemy jakikolwiek model Machine Learning, musimy sprawdzić \textbf{każdą cechę osobno} pod kątem czystej mocy predykcyjnej, stabilności w kolejnych tygodniach oraz opłacalności po prowizjach giełdowych. Zbiór badawczy obejmuje \textbf{70.67 GB} surowych danych (\textbf{704 676} plików Parquet, \textbf{0.0 min luk}) z giełd OKX, Binance, Bybit oraz Coinbase Spot dla instrumentów \textbf{BTC}, \textbf{ETH} i \textbf{SOL} na ramce bazowej \texttt{15m}.
+\end{quantbox}
+
+\section{Mapa Reżimów: Co wydarzyło się w ciągu tych 27.3 dni?}
+
+Okres badawczy (\texttt{2026-11-09 12:06 UTC} $\rightarrow$ \texttt{2026-12-06 20:05 UTC}, 656 godzin) uchwycił \textbf{wielofalowy rynek niedźwiedzia} z gwałtownymi odbiciami i kaskadami likwidacji na ponad \textbf{\$7.8 mld USD}.
+
+\begin{table}[h!]
+\centering
+\caption{Podsumowanie pełnego okresu 27.33 dni dla BTC, ETH i SOL}
+\vspace{0.2cm}
+\small
+\setlength{\tabcolsep}{4pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lrrrrrrrr}
+\toprule
+\textbf{Aktywo} & \textbf{Start (9.11)} & \textbf{Koniec (6.12)} & \textbf{Zmiana} & \textbf{Szczyt} & \textbf{Dołek} & \textbf{MaxDD} & \textbf{Obrót Perps} & \textbf{Liq L / S (\$M)} \\
+\midrule
+\textbf{BTC} & \$74\,532.5 & \$46\,729.5 & \textcolor{qred}{-37.30\%} & \$75\,549.4 & \$40\,762.0 & \textcolor{qred}{-46.05\%} & \$930.63B & 3\,508.4 / 1\,346.9 \\
+\textbf{ETH} & \$2\,117.75 & \$1\,450.91 & \textcolor{qred}{-31.49\%} & \$2\,150.94 & \$1\,242.15 & \textcolor{qred}{-42.25\%} & \$514.23B & 1\,836.9 / 690.8 \\
+\textbf{SOL} & \$86.43 & \$62.07 & \textcolor{qred}{-28.18\%} & \$88.01 & \$51.64 & \textcolor{qred}{-41.32\%} & \$89.16B & 365.1 / 116.8 \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\begin{table}[h!]
+\centering
+\caption{Rozbicie BTC na 4 tygodnie badawcze (W1--W4)}
+\vspace{0.2cm}
+\small
+\setlength{\tabcolsep}{4pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lrrrrrrr}
+\toprule
+\textbf{Tydzień} & \textbf{Otwarcie $\rightarrow$ Zamkn.} & \textbf{Zwrot} & \textbf{Obrót} & \textbf{Perp Delta} & \textbf{Spot Delta} & \textbf{Liq L / S (\$M)} & \textbf{Śr. CB Premia} \\
+\midrule
+W1 (9--15.11)  & \$74\,532 $\rightarrow$ \$65\,311 & \textcolor{qred}{-12.37\%} & \$181.32B & -\$5\,198.9M & -\$1\,043.1M & 782.5 / 158.0 & -10.60 bps \\
+W2 (16--22.11) & \$65\,311 $\rightarrow$ \$61\,240 & \textcolor{qred}{-6.23\%}  & \$219.55B & -\$1\,761.7M & -\$473.1M   & 710.8 / 335.7 & -16.20 bps \\
+W3 (23--29.11) & \$61\,240 $\rightarrow$ \$59\,973 & \textcolor{qred}{-2.07\%}  & \$176.35B & \textcolor{qgreen}{+\$686.1M} & \textcolor{qred}{-\$183.3M} & 312.4 / 287.5 & -13.34 bps \\
+W4 (30.11--6.12) & \$59\,973 $\rightarrow$ \$46\,730 & \textcolor{qred}{-22.08\%} & \$353.41B & -\$7\,523.5M & -\$180.5M   & 1\,702.8 / 565.7 & \textbf{-1.68 bps} \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\begin{quantbox}[qgreen]{Pierwsza lekcja z anatomii makro (W3 vs W4)}
+W tygodniu \textbf{W3 (23--29 listopada)} cena zatrzymała się w konsolidacji (-2.07\%), a spekulanci na kontraktach perpetuals kupili netto \textbf{+\$686.1M}. Jednak \textbf{Spot Delta (-\$183.3M)} oraz \textbf{Coinbase Premia (-13.34 bps)} pozostały ujemne --- brakowało potwierdzenia realnego kapitału kasowego. W kolejnym tygodniu \textbf{W4} rynek skapitulował do \$40\,762 (-22.08\%, \$1.7B likwidacji Longów), przy czym sprzedaż na Spocie niemal wygasła (-\$180.5M), a CB Premia odbiła do \textbf{-1.68 bps}.
+\end{quantbox}
+
+\section{Akademia Quant Tradera: Metryki Użyte w Audycie}
+
+\begin{enumerate}
+\item \textbf{Zero Look-Ahead Bias:} Każda cecha na świecy $t$ korzysta wyłącznie z danych do zamknięcia świecy $t$ (\texttt{closed=True}). Przyszły zwrot liczymy w punktach bazowych ($1\text{ bps} = 0.01\%$):
+\begin{equation}
+R_{t \to t+h} = \left(\frac{C_{t+h}}{C_t} - 1\right) \times 10\,000 \text{ [bps]}
+\end{equation}
+
+\item \textbf{Rolling Z-Score (Standaryzacja krocząca 24h):} Aby porównywać strumienie między reżimami zmienności oraz aktywami (BTC vs SOL), każdą surową zmienną $x_t$ standaryzujemy w kroczącym oknie ostatnich 24 godzin (96 świec \texttt{15m}):
+\begin{equation}
+z_t = \frac{x_t - \mu_{t,\,96}}{\sigma_{t,\,96}}
+\end{equation}
+
+\item \textbf{Rank IC (Korelacja rang Spearmana):} Odporna na pojedyncze ekstremalne piki krachu. W tradingu intraday na 15m/1h wartość $|\text{IC}| \approx 0.03$ oznacza użyteczny sygnał, $0.05$ bardzo silny sygnał, a $>0.08$ poziom elitarny. Zgodnie z \textit{Fundamental Law of Active Management}:
+\begin{equation}
+\text{IR} \approx \text{IC} \times \sqrt{B}
+\end{equation}
+gdzie $B$ to liczba niezależnych zagrań w roku.
+
+\item \textbf{Korekta $t$-statystyki o nakładanie okien ($N_{\text{eff}}$):} Testowanie horyzontu $h$ (np. $h=16$ świec dla \texttt{4h}) co każdą świecę \texttt{15m} powoduje pokrywanie się okien w 93.75\%. Dzielimy więc próbkę przez horyzont ($N_{\text{eff}} = N / h$):
+\begin{equation}
+t_{\text{adj}} = \text{IC} \cdot \sqrt{\frac{N_{\text{eff}} - 2}{1 - \text{IC}^2}}
+\end{equation}
+Dodatkowo wyliczamy \textbf{IC Non-Overlap} wyłącznie na rozłącznych oknach co $h$ świec. Próg istotności to $|t_{\text{adj}}| \ge 2.0$.
+
+\item \textbf{Schodki Kwantylowe ($Q_1 \to Q_5$) i Próg Prowizji:} Świece dzielimy wewnątrz każdego aktywa na 5 równych koszyków po 20\%. Spread $Q_5 - Q_1$ mierzy surową przewagę w bps. Ponieważ zlecenie \textbf{Taker} kosztuje ok.\ \textbf{8 bps} w obie strony, a \textbf{Maker} ok.\ \textbf{0--2 bps}, czynniki o małym spreadzie na \texttt{15m} mogą być zyskowne wyłącznie jako Maker lub filtr wejścia.
+\end{enumerate}
+
+\section{Wyniki Empiryczne: Które Czynniki Naprawdę Działają?}
+
+\begin{table}[h!]
+\centering
+\caption{Ranking głównych czynników --- próba POOLED (BTC+ETH+SOL, $N \approx 7\,500$--$7\,869$)}
+\vspace{0.2cm}
+\small
+\setlength{\tabcolsep}{3.5pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{llrrrrrrrrr}
+\toprule
+\textbf{Czynnik} & \textbf{Horyzont} & \textbf{Rank IC} & \textbf{$t_{\text{adj}}$} & \textbf{IC Non-Ovl} & \textbf{$Q_5-Q_1$} & \textbf{Monot.} & \textbf{Tyg.} & \textbf{Bear IC} & \textbf{Recov IC} & \textbf{Kor. Rev1h} \\
+\midrule
+\texttt{cb\_premium\_z24h}      & 15m & \textcolor{qgreen}{+0.0684} & \textbf{+5.94} & +0.0684 & +3.7 bps  & +0.90 & 4/4 & +0.0612 & +0.0857 & +0.220 \\
+\texttt{cb\_premium\_level}     & 15m & \textcolor{qgreen}{+0.0669} & \textbf{+5.83} & +0.0669 & +5.1 bps  & +0.90 & 4/4 & +0.0663 & +0.0727 & +0.233 \\
+\texttt{perp\_basis\_mean}      & 15m & \textcolor{qred}{-0.0471}   & \textbf{-4.18} & -0.0471 & +4.2 bps  & -0.70 & 4/4 & -0.0433 & -0.0545 & -0.042 \\
+\texttt{bybit\_buy\_ratio\_z}   & 15m & \textcolor{qred}{-0.0247}   & \textbf{-2.14} & -0.0247 & +4.9 bps  & -1.00 & 4/4 & -0.0260 & -0.0227 & -0.094 \\
+\midrule
+\texttt{cvd\_div\_4h}           & 1h  & \textcolor{qgreen}{+0.0614} & \textbf{+2.71} & +0.0603 & +19.8 bps & +0.60 & 3/4 & +0.0925 & +0.0005 & +0.128 \\
+\texttt{perp\_basis\_mean}      & 1h  & \textcolor{qred}{-0.0522}   & \textbf{-2.31} & -0.0421 & +16.1 bps & -1.00 & 3/4 & -0.0588 & -0.0391 & -0.042 \\
+\texttt{retail\_crowd\_contrarian} & 1h & \textcolor{qgreen}{+0.0438} & +1.90         & +0.0245 & +21.5 bps & +0.90 & 4/4 & +0.0446 & +0.0318 & -0.014 \\
+\midrule
+\texttt{perp\_basis\_mean}      & 4h  & \textcolor{qred}{-0.0937}   & \textbf{-2.07} & -0.0580 & \textbf{+60.3 bps} & \textbf{-1.00} & \textbf{4/4} & -0.0982 & -0.0852 & -0.042 \\
+\texttt{retail\_crowd\_contrarian} & 4h & \textcolor{qgreen}{+0.0884} & +1.92         & +0.0521 & \textbf{+72.0 bps} & +0.90 & \textbf{4/4} & +0.1244 & -0.0069 & -0.016 \\
+\texttt{cvd\_div\_4h}           & 4h  & \textcolor{qgreen}{+0.0767} & +1.68          & +0.0446 & +45.2 bps & +0.90 & \textbf{4/4} & +0.1271 & -0.0181 & +0.128 \\
+\texttt{oi\_price\_overheat}    & 4h  & \textcolor{qred}{-0.0549}   & -1.20          & -0.0588 & +18.5 bps & -0.90 & \textbf{4/4} & -0.0847 & +0.0066 & +0.024 \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\begin{figure}[h!]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+    ybar,
+    width=0.47\textwidth,
+    height=5.6cm,
+    title={\small \textbf{Schodki kwantylowe \texttt{perp\_basis\_mean} (4h POOLED)}},
+    ylabel={Średni zwrot 4h (bps)},
+    symbolic x coords={Q1,Q2,Q3,Q4,Q5},
+    xtick=data,
+    nodes near coords,
+    nodes near coords style={font=\scriptsize},
+    ymin=-68, ymax=22,
+    ymajorgrids=true,
+    grid style=dashed,
+    bar width=16pt,
+    fill=qcyan!70,
+    draw=qnavy
+]
+\addplot coordinates {(Q1,8.12) (Q2,-17.89) (Q3,-24.19) (Q4,-29.00) (Q5,-52.22)};
+\end{axis}
+\end{tikzpicture}
+\hfill
+\begin{tikzpicture}
+\begin{axis}[
+    ybar,
+    width=0.47\textwidth,
+    height=5.6cm,
+    title={\small \textbf{Ten sam efekt na SOL 4h (IC = -0.1642, t = -2.11)}},
+    ylabel={Średni zwrot 4h (bps)},
+    symbolic x coords={Q1,Q2,Q3,Q4,Q5},
+    xtick=data,
+    nodes near coords,
+    nodes near coords style={font=\scriptsize},
+    ymin=-75, ymax=42,
+    ymajorgrids=true,
+    grid style=dashed,
+    bar width=16pt,
+    fill=qamber!75,
+    draw=qnavy
+]
+\addplot coordinates {(Q1,27.84) (Q2,-1.22) (Q3,-29.09) (Q4,-31.46) (Q5,-61.48)};
+\end{axis}
+\end{tikzpicture}
+\caption{Idealna monotoniczność ($-1.00$) przegrzania bazy na kontraktach perpetuals: im wyższa premia \texttt{mark > index} ($Q_5$), tym głębsza przecena w kolejnych 4 godzinach.}
+\end{figure}
+
+\subsection{Test brutalnej rzeczywistości: Prowizje na BTC (\texttt{1h} Non-Overlapping)}
+
+\begin{table}[h!]
+\centering
+\caption{Skumulowany wynik strategii rozłącznych $Q_5$ vs $Q_1$ co 1h na BTC (27.3 dni)}
+\vspace{0.2cm}
+\small
+\setlength{\tabcolsep}{5pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lrrrrr}
+\toprule
+\textbf{Czynnik (BTC 1h)} & \textbf{Transakcje} & \textbf{Win Rate} & \textbf{Brutto (bps)} & \textbf{Netto Maker (-2 bps)} & \textbf{Netto Taker (-8 bps)} \\
+\midrule
+\texttt{cvd\_div\_4h}         & 258 & \textbf{58.9\%} & \textcolor{qgreen}{+3\,869.4} & \textcolor{qgreen}{+3\,353.4} & \textcolor{qgreen}{+1\,805.4} \\
+\texttt{bybit\_buy\_ratio\_z} & 251 & \textbf{56.6\%} & \textcolor{qgreen}{+2\,180.2} & \textcolor{qgreen}{+1\,678.2} & \textcolor{qgreen}{+172.2} \\
+\texttt{cb\_premium\_level}   & 252 & 51.2\%          & +1\,884.3 & \textcolor{qgreen}{+1\,380.3} & \textcolor{qred}{-131.7} \\
+\texttt{cb\_premium\_z24h}    & 249 & 52.2\%          & +1\,397.9 & +899.9    & \textcolor{qred}{-594.1} \\
+\texttt{oi\_price\_overheat}  & 259 & 59.5\%          & +1\,395.5 & +877.5    & \textcolor{qred}{-676.5} \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\section{Tok Rozumowania Senior Quanta i Wnioski do ML}
+
+\begin{enumerate}
+\item \textbf{Dlaczego \texttt{cb\_premium\_z24h} ($t = +5.94$) zarabia jako Maker, a traci jako Taker?} \\
+Gdy instytucje z USA kupują blok BTC na Coinbase Spot, cena na Coinbase wyprzedza indeks OKX. Przez kolejne 15 minut reszta giełd dogania Coinbase średnio o $+3.7$ do $+5.1$ bps. Ponieważ 8 bps prowizji Taker zjada ten ruch, CB Premia jest doskonałym \textbf{filtrem kierunku} i sygnałem pod zlecenia \textbf{Maker}, a nie pod agresywne market-ordery.
+
+\item \textbf{Dlaczego \texttt{perp\_basis\_mean} i \texttt{retail\_crowd\_contrarian} są tak czyste na \texttt{4h}?} \\
+Korelacja obu cech ze zwrotem ceny (\texttt{ret\_1h\_reversal}) wynosi zaledwie \textbf{-0.042} i \textbf{-0.014} --- wnoszą one zupełnie nową informację mikrostrukturalną, której nie ma na świecach. Przegrzana baza (\texttt{mark > index}) wraz z tłumem retailu na Binance/Bybit regularnie kończy się redukcją dźwigni ze spreadem \textbf{+60 do +124 bps} (najsilniej na spekulacyjnym SOL).
+
+\item \textbf{Wykryta pułapka \texttt{oi\_chg\_1h}:} \\
+Surowa zmiana \texttt{oi\_usd} ma korelację z ceną aż \textbf{-0.801}, ponieważ $\text{OI}_{\text{USD}} = \text{OI}_{\text{monety}} \times \text{Cena}$. W przyszłym modelu ML zamiast \texttt{oi\_usd} powinniśmy używać zmiany OI wyrażonej w \textbf{monetach bazowych} (\texttt{oi\_okx + oi\_binance + oi\_bybit}).
+
+\item \textbf{Uczciwość reżimowa dla \texttt{cvd\_div\_4h}:} \\
+Na BTC \texttt{1h} czynnik ten zarobił aż \textbf{+1\,805.4 bps netto po prowizjach Taker}, lecz na próbie zbiorczej miał silny IC głównie w reżimie spadkowym (\texttt{Bear = +0.0925} vs \texttt{Recov = +0.0005}). Dlatego w modelu ML należy łączyć go z cechami działającymi \textbf{w obu reżimach} (\texttt{perp\_basis\_mean}, \texttt{cb\_premium\_z24h}, \texttt{bybit\_buy\_ratio\_z}).
+
+\item \textbf{Dlaczego pojedyncze słupki likwidacji i \texttt{whale\_imbalance} wypadły słabo na ciągłym \texttt{15m}?} \\
+Przez 95\% świec ich wartość wynosi niemal zero. Takie zjawiska jak \textbf{ściany L2} (\texttt{ABSORBED}, \texttt{SPOOFED}), \textbf{kaskady likwidacji} i \textbf{newsy makro} należy badać jako \textbf{zdarzenia punktowe (Event Studies)} --- co będzie przedmiotem \textbf{Badania \#02}.
+\end{enumerate}
+
+\section{Podsumowanie Selekcji Cech i Plan na Badanie \#02}
+
+\begin{itemize}
+\item \textbf{TIER 1 (Baza pod model ML):} \texttt{perp\_basis\_mean}, \texttt{cb\_premium\_z24h}, \texttt{retail\_crowd\_contrarian}, \texttt{bybit\_buy\_ratio\_z}.
+\item \textbf{TIER 2 (Cechy warunkowe / do konfluencji):} \texttt{cvd\_div\_4h}, \texttt{oi\_price\_overheat} (po zmianie na OI w monetach).
+\item \textbf{Odrzucamy w formie ciągłej \texttt{15m}:} surowy \texttt{taker\_imbalance}, \texttt{ret\_1h\_reversal}, \texttt{binance\_vs\_okx\_flow}, surowy \texttt{oi\_chg\_1h}.
+\end{itemize}
+
+\noindent\textbf{Następny krok (Badanie \#02 --- Event Studies):}
+\begin{itemize}
+\item Pomiar skuteczności i zwrotów (\texttt{1m / 5m / 15m / 1h}) po ścianach L2 (\texttt{ABSORBED}, \texttt{BROKEN}, \texttt{SPOOFED}, \texttt{FADED\_AT\_TOUCH}) oddzielnie na OKX, Binance i Bybit.
+\item Pomiar reakcji po nagłych kaskadach likwidacji.
+\item Audyt historyczny ok.\ 2\,900 newsów jako baza pod klasyfikację LLM.
+\end{itemize}
+
+\end{document}

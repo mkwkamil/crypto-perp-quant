@@ -54,15 +54,47 @@ if [ "${SYNC_ALL:-0}" != "1" ]; then
     fi
 fi
 
-rsync -avz --progress \
-    "${SKIP_ARGS[@]}" \
-    --include="instruments.json" \
-    --include=".collector_status.json" \
-    --include="stream=*/" \
-    --include="stream=*/**" \
-    --include="*.parquet" \
-    --exclude="*" \
-    "root@${SERVER_IP}:${REMOTE_PATH}" "${LOCAL_PATH}"
+if [ -x /opt/homebrew/bin/rsync ]; then
+    RSYNC_BIN="/opt/homebrew/bin/rsync"
+elif [ -x /usr/local/bin/rsync ]; then
+    RSYNC_BIN="/usr/local/bin/rsync"
+else
+    RSYNC_BIN="rsync"
+fi
+
+MAX_ATTEMPTS=5
+ATTEMPT=1
+SYNC_OK=0
+while [ "${ATTEMPT}" -le "${MAX_ATTEMPTS}" ]; do
+    echo "Próba synchronizacji ${ATTEMPT}/${MAX_ATTEMPTS} (${RSYNC_BIN})..."
+    if "${RSYNC_BIN}" -av --progress --timeout=60 \
+        -e "ssh -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o TCPKeepAlive=yes" \
+        "${SKIP_ARGS[@]}" \
+        --include="instruments.json" \
+        --include=".collector_status.json" \
+        --include="stream=*/" \
+        --include="stream=*/**" \
+        --include="*.parquet" \
+        --exclude="*" \
+        "root@${SERVER_IP}:${REMOTE_PATH}" "${LOCAL_PATH}"; then
+        SYNC_OK=1
+        break
+    else
+        RC=$?
+        if [ "${RC}" -eq 24 ]; then
+            SYNC_OK=1
+            break
+        fi
+        echo "UWAGA: rsync zakończył się kodem ${RC}. Ponawiam za 3s..."
+        ATTEMPT=$((ATTEMPT + 1))
+        sleep 3
+    fi
+done
+
+if [ "${SYNC_OK}" -ne 1 ]; then
+    echo "BŁĄD: Synchronizacja nie powiodła się po ${MAX_ATTEMPTS} próbach."
+    exit 1
+fi
 
 if ssh "root@${SERVER_IP}" "printf '%s\n' '${SYNCED_THROUGH_NEW}' > '${REMOTE_DIR}/${SYNC_MARKER}.tmp' && mv '${REMOTE_DIR}/${SYNC_MARKER}.tmp' '${REMOTE_DIR}/${SYNC_MARKER}'"; then
     echo "Serwer oznaczony: dane do ${SYNCED_THROUGH_NEW} (UTC) są bezpieczne na Macu i mogą zostać usunięte z serwera, gdy zabraknie miejsca."
