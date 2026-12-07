@@ -243,6 +243,107 @@ class TestBacktestInstitutional(unittest.TestCase):
         res_open = run_backtest(df, strat, COST_FLAT_15BPS, "1d", u_cfg, unlock_lockbox_2026=True)
         self.assertIn(2026, res_open.equity_df["year"].unique().to_list())
 
+    def test_funding_haircut_applied_at_portfolio_level_not_per_asset(self) -> None:
+        # Both longs AND shorts have positive funding rate (longs pay -0.0005, shorts receive +0.0010 -> net +0.0005).
+        # Portfolio-level 20% haircut MUST yield +0.0005 * 0.8 = +0.0004 (NOT -0.0005*1.2 + 0.0010*0.8 = +0.0002!).
+        t0 = parse_utc_ms("2024-01-01T00:00:00Z")
+        t1 = t0 + DAY_MS
+        t2 = t1 + DAY_MS
+        syms = [f"A{i}" for i in range(12)]
+        rows = []
+        for idx, sym in enumerate(syms):
+            f_sig = -0.001 if idx < 6 else +0.001
+            f2 = 0.001 if idx < 6 else 0.002  # longs (+0.50 total) pay 0.0005; shorts (-0.50 total) receive 0.0010
+            for ts, f_evt in [(t1, f_sig), (t2, f2)]:
+                rows.append(
+                    {
+                        "symbol": sym,
+                        "open_ts": ts - DAY_MS,
+                        "close_ts": ts,
+                        "close_dt": ts,
+                        "year": 2024,
+                        "btc_regime": "Sideways",
+                        "close": 100.0,
+                        "btc_ret_1bar": 0.0,
+                        "is_eligible": True,
+                        "bar_complete": True,
+                        "funding_covered": True,
+                        "realized_funding_event": f_evt,
+                        "rolling_beta_btc": 1.0,
+                        "rolling_vol_30d": 0.50,
+                        "rolling_daily_vol_med_30d": 20_000_000.0,
+                        "funding_carry_3d": f_sig,
+                        "flow_price_div_3d": 0.0,
+                    }
+                )
+        prepared = pl.DataFrame(rows).with_columns(
+            pl.from_epoch(pl.col("close_dt"), time_unit="ms")
+            .dt.replace_time_zone("UTC")
+            .alias("close_dt")
+        )
+        strat = StrategyConfig(
+            name="S1_CARRY",
+            mode="S1_CARRY",
+            ewma_span_carry=1,
+            target_gross=1.0,
+            max_asset_leg_share=0.50,
+            no_trade_buffer=0.0,
+            min_cross_section=12,
+        )
+        res_base = run_backtest_from_prepared(prepared, strat, COST_FLAT_15BPS, timeframe="1d")
+        res_hc = run_backtest_from_prepared(prepared, strat, COST_FUNDING_HAIRCUT_20, timeframe="1d")
+
+        base_f = res_base.equity_df.row(1, named=True)["funding_pnl"]
+        hc_f = res_hc.equity_df.row(1, named=True)["funding_pnl"]
+        self.assertAlmostEqual(base_f, 0.0005, places=7)
+        self.assertAlmostEqual(hc_f, 0.0004, places=7)
+
+    def test_no_trade_buffer_never_trades_frozen_positions(self) -> None:
+        from perpquant.backtest.portfolio import apply_no_trade_buffer
+
+        # 6 frozen positions (|wt - wp| <= 0.02) + 4 active positions that create >2% net dollar imbalance
+        w_pre = {
+            "F1": +0.10, "F2": +0.10, "F3": +0.05,
+            "F4": -0.10, "F5": -0.10, "F6": -0.05,
+            "A1": +0.15, "A2": +0.10, "A3": -0.15, "A4": -0.10,
+        }
+        w_target = {
+            "F1": +0.11, "F2": +0.09, "F3": +0.06,  # all within buffer=0.02
+            "F4": -0.11, "F5": -0.09, "F6": -0.06,  # all within buffer=0.02
+            "A1": +0.25, "A2": +0.18, "A3": -0.05, "A4": -0.20,  # active (imbalance +0.18 > 0.02)
+        }
+        betas = {
+            "F1": 1.0, "F2": 1.2, "F3": 0.8, "F4": 1.1, "F5": 0.9, "F6": 1.0,
+            "A1": 1.5, "A2": 0.7, "A3": 1.3, "A4": 0.9,
+        }
+        w_new = apply_no_trade_buffer(
+            w_target=w_target,
+            w_pre=w_pre,
+            eligible_symbols=set(w_pre.keys()),
+            betas_map=betas,
+            buffer=0.02,
+            target_gross=1.0,
+        )
+        # Frozen weights MUST remain 100% identical to w_pre (zero turnover!)
+        for f_sym in ("F1", "F2", "F3", "F4", "F5", "F6"):
+            self.assertAlmostEqual(w_new[f_sym], w_pre[f_sym], places=12)
+        # Overall portfolio MUST be strictly dollar-neutral and beta-neutral
+        self.assertAlmostEqual(sum(w_new.values()), 0.0, places=9)
+        self.assertAlmostEqual(sum(w_new[s] * betas[s] for s in w_new), 0.0, places=9)
+
+        # Case 2: len(active) < 3 and drift within hard limits -> skip rebalance (return w_pre exactly)
+        w_target_small = dict(w_pre)
+        w_target_small["A1"] = +0.25  # only 1 active asset (> buffer)
+        w_skip = apply_no_trade_buffer(
+            w_target=w_target_small,
+            w_pre=w_pre,
+            eligible_symbols=set(w_pre.keys()),
+            betas_map=betas,
+            buffer=0.02,
+            target_gross=1.0,
+        )
+        self.assertEqual(w_skip, w_pre)
+
 
 if __name__ == "__main__":
     unittest.main()

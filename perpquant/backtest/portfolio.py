@@ -209,6 +209,34 @@ def compute_neutral_weights(
     return {sym: wt for sym, wt in zip(v_syms, w) if abs(wt) > 1e-12}
 
 
+def _adjust_active_subset_neutral(
+    active_syms: Sequence[str],
+    active_vals: Sequence[float],
+    betas_map: Dict[str, float],
+    target_dollar: float,
+    target_beta: float,
+) -> Dict[str, float]:
+    """Minimum-L2 shift on active subset ONLY so sum(w_active)=target_dollar and sum(b*w_active)=target_beta."""
+    m = len(active_syms)
+    bs = [betas_map.get(s, 1.0) for s in active_syms]
+    d_res = target_dollar - sum(active_vals)
+    b_res = target_beta - sum(a * b for a, b in zip(active_vals, bs))
+
+    s_b = sum(bs)
+    s_bb = sum(b * b for b in bs)
+    det = m * s_bb - s_b * s_b
+
+    if det > 1e-12:
+        lam1 = (s_bb * d_res - s_b * b_res) / det
+        lam2 = (m * b_res - s_b * d_res) / det
+        adj = [a + lam1 + lam2 * b for a, b in zip(active_vals, bs)]
+    else:
+        shift = d_res / m
+        adj = [a + shift for a in active_vals]
+
+    return {s: v for s, v in zip(active_syms, adj) if abs(v) > 1e-12}
+
+
 def apply_no_trade_buffer(
     w_target: Dict[str, float],
     w_pre: Dict[str, float],
@@ -217,44 +245,67 @@ def apply_no_trade_buffer(
     buffer: float,
     target_gross: float,
 ) -> Dict[str, float]:
-    """Apply per-asset dead-zone around drifted ``w_pre`` while keeping exits & neutrality clean.
+    """Apply per-asset dead-zone around drifted ``w_pre`` without disturbing frozen positions.
 
-    - Ineligible assets are ALWAYS exited to 0.0 (never held past eligibility loss).
-    - If ``buffer <= 0.0`` or ``w_pre`` is empty, returns ``w_target`` directly.
-    - After dead-zone filtering, if residual net dollar exposure exceeds 1% of gross,
-      a minimal zero-cost-style recentering is applied across active positions.
+    - Assets that lost eligibility are ALWAYS exited to 0.0.
+    - Eligible assets with ``|w_target - w_pre| <= buffer`` are ``frozen`` at ``w_pre``.
+    - Assets exceeding ``buffer`` are ``active`` and move to ``w_target``.
+    - If residual exposure stays within tolerance (``|net_dollar| <= 2% gross`` and
+      ``|net_beta| <= 5% gross``), return as-is.
+    - Otherwise:
+        * if ``len(active) >= 3``: absorb residual dollar & beta imbalance ONLY on
+          ``active`` assets, leaving every ``frozen`` weight untouched (0 turnover);
+        * if ``len(active) < 3`` and no held position lost eligibility: skip rebalance
+          (return ``w_pre``) unless hard drift limits (``5%`` dollar / ``10%`` beta)
+          are breached, in which case rebalance cleanly to ``w_target``.
     """
     if buffer <= 0.0 or not w_pre:
         return dict(w_target)
 
+    lost_eligibility = any(s not in eligible_symbols for s in w_pre)
     all_syms = set(w_target.keys()) | set(w_pre.keys())
-    w_new: Dict[str, float] = {}
+
+    frozen: Dict[str, float] = {}
+    active: Dict[str, float] = {}
     for sym in all_syms:
         if sym not in eligible_symbols:
             continue  # force exit to 0.0
         wt = w_target.get(sym, 0.0)
         wp = w_pre.get(sym, 0.0)
         if abs(wt - wp) <= buffer:
-            val = wp
+            if abs(wp) > 1e-12:
+                frozen[sym] = wp
         else:
-            val = wt
-        if abs(val) > 1e-12:
-            w_new[sym] = val
+            active[sym] = wt
 
+    w_new: Dict[str, float] = {**frozen, **{s: v for s, v in active.items() if abs(v) > 1e-12}}
     if not w_new:
         return {}
 
-    # Re-enforce strict dollar & beta neutrality if dead-zone drifted net exposure > 2% gross
     net_dollar = sum(w_new.values())
     net_beta = sum(w * betas_map.get(s, 1.0) for s, w in w_new.items())
-    if abs(net_dollar) > 0.02 * target_gross or abs(net_beta) > 0.05 * target_gross:
-        syms = list(w_new.keys())
-        vals = [w_new[s] for s in syms]
-        bs = [betas_map.get(s, 1.0) for s in syms]
-        proj = _project_dollar_beta_neutral(vals, bs)
-        gross = sum(abs(x) for x in proj)
-        if gross > 1e-12:
-            scale = target_gross / gross
-            return {s: x * scale for s, x in zip(syms, proj) if abs(x * scale) > 1e-12}
+    if abs(net_dollar) <= 0.02 * target_gross and abs(net_beta) <= 0.05 * target_gross:
+        return w_new
 
-    return w_new
+    if len(active) >= 3:
+        frozen_dollar = sum(frozen.values())
+        frozen_beta = sum(w * betas_map.get(s, 1.0) for s, w in frozen.items())
+        active_syms = list(active.keys())
+        active_vals = [active[s] for s in active_syms]
+        adj_active = _adjust_active_subset_neutral(
+            active_syms=active_syms,
+            active_vals=active_vals,
+            betas_map=betas_map,
+            target_dollar=-frozen_dollar,
+            target_beta=-frozen_beta,
+        )
+        return {**frozen, **adj_active}
+
+    # len(active) < 3
+    if not lost_eligibility:
+        net_d_pre = sum(w_pre.values())
+        net_b_pre = sum(w * betas_map.get(s, 1.0) for s, w in w_pre.items())
+        if abs(net_d_pre) <= 0.05 * target_gross and abs(net_b_pre) <= 0.10 * target_gross:
+            return dict(w_pre)
+
+    return dict(w_target)
