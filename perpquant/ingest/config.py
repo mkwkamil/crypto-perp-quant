@@ -16,8 +16,9 @@ DAY_MS: int = 24 * HOUR_MS
 DEFAULT_START_ISO: str = "2022-01-01T00:00:00Z"
 DEFAULT_END_ISO: str = "2026-12-06T23:59:59Z"
 
-# 20 liquid OKX USDT-margined perpetual futures (no survivorship filtering;
-# each asset begins on its actual exchange listing date).
+# 28 liquid OKX USDT-margined perpetual futures (no survivorship filtering;
+# each asset begins on its actual exchange listing date, including 2022-era
+# leaders such as FIL/CRV/SAND/MANA/ETC to mitigate survivorship bias).
 UNIVERSE_SYMBOLS: Tuple[str, ...] = (
     "BTC",
     "ETH",
@@ -39,6 +40,14 @@ UNIVERSE_SYMBOLS: Tuple[str, ...] = (
     "SUI",
     "TIA",
     "INJ",
+    "XLM",
+    "TRX",
+    "AAVE",
+    "ETC",
+    "FIL",
+    "CRV",
+    "SAND",
+    "MANA",
 )
 
 # Coinbase Spot pairs used for multi-year Coinbase Premium computation.
@@ -99,7 +108,7 @@ class IngestConfig:
     coinbase_base_url: str = COINBASE_EXCHANGE_BASE_URL
     request_timeout_s: float = 30.0
     max_retries: int = 5
-    okx_rate_sleep_s: float = 0.12
-    coinbase_rate_sleep_s: float = 0.15
-    binance_rate_sleep_s: float = 0.05
+    okx_rate_sleep_s: float = 0.08
+    coinbase_rate_sleep_s: float = 0.12
+    binance_rate_sleep_s: float = 0.03
     binance_rest_fallback: bool = True

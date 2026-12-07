@@ -71,7 +71,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--symbols",
         type=str,
         default=None,
-        help="Comma-separated symbols (default: full 20-asset OKX universe).",
+        help="Comma-separated symbols (default: full 28-asset OKX universe).",
     )
     parser.add_argument(
         "--start",

@@ -8,7 +8,7 @@ Built on **Python 3.11 + Polars** with leak-free factor definitions and strict *
 
 ## Architecture (`v2.0`)
 
-`v2.0` targets liquid cross-sectional market-neutral and multi-regime perpetual futures strategies on `4h` and `1d` horizons across a 20-asset basket of liquid OKX swaps (`2022–2026` full market cycle: bear, consolidation, bull, and drawdowns), where expected directional/rotational moves (`150–600 bps`) dwarf retail Taker fees (`8–10 bps` round-trip).
+`v2.0` targets liquid cross-sectional market-neutral and multi-regime perpetual futures strategies on `4h` and `1d` horizons across a 28-asset basket of liquid OKX swaps (`2022–2026` full market cycle: bear, consolidation, bull, and drawdowns), where expected directional/rotational moves (`150–600 bps`) dwarf retail Taker fees (`8–10 bps` round-trip).
 
 ### Project Structure
 
@@ -49,7 +49,7 @@ python -m unittest discover -s tests -v
 # Run 30-day smoke test (fetch -> normalize 1h/4h/1d -> quality -> funding overlap audit)
 python -m perpquant.ingest run --symbols BTC,ETH,SOL --days 30 --end 2026-12-06T23:59:59Z
 
-# Full 2022-2026 universe ingestion (20 liquid OKX perpetuals)
+# Full 2022-2026 universe ingestion (28 liquid OKX perpetuals)
 python -m perpquant.ingest run
 ```
 
