@@ -1,5 +1,0 @@
-package: lightweight-charts
-version: 5.2.1
-source: https://unpkg.com/lightweight-charts@5.2.1/dist/lightweight-charts.standalone.production.js
-downloaded: 2026-11-10T14:22:00Z
-license: Apache-2.0
