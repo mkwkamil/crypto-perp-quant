@@ -36,8 +36,8 @@ FACTOR_META: List[Dict[str, str]] = [
     {"id": "cb_premium_z24h", "family": "B: Basis & Premia", "name": "Coinbase Premium Z-24h", "desc": "Standaryzowana premia Coinbase (okno 24h)"},
     {"id": "perp_basis_mean", "family": "B: Basis & Premia", "name": "Perp Basis Mean (bps)", "desc": "Średnie (Mark / Index - 1) OKX/BIN/BYB"},
     {"id": "binance_vs_okx_flow", "family": "B: Basis & Premia", "name": "Binance vs OKX Flow", "desc": "Różnica relatywnej delty Binance minus OKX"},
-    {"id": "oi_chg_1h", "family": "C: OI & Funding", "name": "OI Change 1h (bps)", "desc": "Procentowa zmiana Open Interest w 1h"},
-    {"id": "oi_price_overheat", "family": "C: OI & Funding", "name": "OI x Price Contrarian", "desc": "-sign(Zwrot 1h) * Z-score(dOI 1h)"},
+    {"id": "oi_chg_1h", "family": "C: OI & Funding", "name": "OI Change 1h (Coins)", "desc": "Procentowa zmiana OI w monetach bazowych w 1h"},
+    {"id": "oi_price_overheat", "family": "C: OI & Funding", "name": "OI x Price Contrarian", "desc": "-sign(Zwrot 1h) * Z-score(dOI monet 1h)"},
     {"id": "funding_contrarian_z", "family": "C: OI & Funding", "name": "Funding Contrarian Z", "desc": "-Z-score(OI-weighted Funding Rate)"},
     {"id": "liq_net_exhaustion", "family": "D: Liquidations", "name": "Liq Exhaustion (Long-Short)", "desc": "(Long Liq - Short Liq) / Volume"},
     {"id": "liq_shock_signed", "family": "D: Liquidations", "name": "Liq Shock Spike Z", "desc": "sign(Long-Short Liq) * Z-score(Total Liq)"},
@@ -83,14 +83,35 @@ def _rank_ic(df: pl.DataFrame, col_x: str, col_y: str) -> Optional[float]:
     return float(val)
 
 
-def _t_stat(ic: Optional[float], n: int, horizon_bars: int) -> Optional[float]:
+def _t_stat(ic: Optional[float], n: int, horizon_bars: int, cluster_vif: float = 1.0) -> Optional[float]:
     if ic is None:
         return None
-    n_eff = n / float(max(1, horizon_bars))
+    n_eff = n / float(max(1, horizon_bars) * max(1.0, cluster_vif))
     if n_eff <= 3.0:
         return 0.0
     denom = max(1e-9, 1.0 - ic * ic)
     return float(ic * math.sqrt(n_eff - 2.0) / math.sqrt(denom))
+
+
+def _compute_cross_asset_vif(asset_frames: Dict[str, pl.DataFrame]) -> Dict[str, Dict[str, float]]:
+    out: Dict[str, Dict[str, float]] = {}
+    keys = list(asset_frames.keys())
+    m = len(keys)
+    for h_label in HORIZONS:
+        fwd_col = f"fwd_{h_label}_bps"
+        corrs: List[float] = []
+        for i in range(m):
+            for j in range(i + 1, m):
+                df_i = asset_frames[keys[i]].select("time", pl.col(fwd_col).alias("a"))
+                df_j = asset_frames[keys[j]].select("time", pl.col(fwd_col).alias("b"))
+                joined = df_i.join(df_j, on="time", how="inner").drop_nulls()
+                c = _rank_ic(joined, "a", "b")
+                if c is not None:
+                    corrs.append(c)
+        avg_rho = sum(corrs) / len(corrs) if corrs else 0.0
+        vif = 1.0 + max(0, m - 1) * max(0.0, avg_rho)
+        out[h_label] = {"avg_rho": round(avg_rho, 4), "vif": round(vif, 3), "m_eff": round(m / vif, 3)}
+    return out
 
 
 def _build_regime_overview(loader: MarketDataLoader, tr: Any) -> Dict[str, Any]:
@@ -216,10 +237,25 @@ def _build_asset_factors(loader: MarketDataLoader, inst: str, tr: Any) -> pl.Dat
         .otherwise(pl.lit(WEEK_BOUNDS[3][0]))
     )
 
+    oi_coins_expr = (
+        pl.when(
+            pl.col("oi_okx").is_not_null()
+            | pl.col("oi_binance").is_not_null()
+            | pl.col("oi_bybit").is_not_null()
+        )
+        .then(
+            pl.col("oi_okx").fill_null(0.0)
+            + pl.col("oi_binance").fill_null(0.0)
+            + pl.col("oi_bybit").fill_null(0.0)
+        )
+        .otherwise(None)
+    )
+
     df = df.with_columns(
         pl.lit(inst).alias("asset"),
         week_expr.alias("week"),
         spot_delta_expr.alias("_spot_delta"),
+        oi_coins_expr.alias("_oi_coins"),
         ((pl.col("close") / pl.col("close").shift(4) - 1.0) * 1e4).alias("_ret_4"),
         ((pl.col("close") / pl.col("close").shift(16) - 1.0) * 1e4).alias("_ret_16"),
         pl.when(pl.col("close") < pl.col("close").rolling_mean(window_size=96, min_samples=24))
@@ -241,8 +277,8 @@ def _build_asset_factors(loader: MarketDataLoader, inst: str, tr: Any) -> pl.Dat
             (pl.col("delta_usd_binance") / (pl.col("volume_usd_binance") + 1.0))
             - (pl.col("delta_usd_okx") / (pl.col("volume_usd_okx") + 1.0))
         ).alias("binance_vs_okx_flow"),
-        ((pl.col("oi_usd") / pl.col("oi_usd").shift(4) - 1.0) * 1e4).alias("oi_chg_1h"),
-        (-(pl.col("_ret_4").sign()) * _zscore(pl.col("oi_usd") - pl.col("oi_usd").shift(4))).alias("oi_price_overheat"),
+        ((pl.col("_oi_coins") / pl.col("_oi_coins").shift(4) - 1.0) * 1e4).alias("oi_chg_1h"),
+        (-(pl.col("_ret_4").sign()) * _zscore(pl.col("_oi_coins") - pl.col("_oi_coins").shift(4))).alias("oi_price_overheat"),
         (-_zscore(pl.col("funding_rate_oiw") * 1e4)).alias("funding_contrarian_z"),
         ((pl.col("liq_long_usd") - pl.col("liq_short_usd")) / (pl.col("volume_usd") + 1.0)).alias("liq_net_exhaustion"),
         ((pl.col("liq_long_usd") - pl.col("liq_short_usd")).sign() * _zscore(pl.col("liq_usd"))).alias("liq_shock_signed"),
@@ -260,7 +296,13 @@ def _build_asset_factors(loader: MarketDataLoader, inst: str, tr: Any) -> pl.Dat
     return df.select(keep_cols)
 
 
-def _evaluate_view(df: pl.DataFrame, view_name: str, horizon_label: str, horizon_bars: int) -> List[Dict[str, Any]]:
+def _evaluate_view(
+    df: pl.DataFrame,
+    view_name: str,
+    horizon_label: str,
+    horizon_bars: int,
+    cluster_vif: float = 1.0,
+) -> List[Dict[str, Any]]:
     fwd_col = f"fwd_{horizon_label}_bps"
     results: List[Dict[str, Any]] = []
 
@@ -276,7 +318,8 @@ def _evaluate_view(df: pl.DataFrame, view_name: str, horizon_label: str, horizon
             continue
 
         ic = _rank_ic(sub, fid, fwd_col)
-        t_stat = _t_stat(ic, n, horizon_bars)
+        t_stat = _t_stat(ic, n, horizon_bars, cluster_vif=cluster_vif)
+        n_eff = round(n / float(max(1, horizon_bars) * max(1.0, cluster_vif)), 1)
 
         non_overlap = sub.with_row_index("rn").filter((pl.col("rn") % horizon_bars) == 0)
         ic_non_overlap = _rank_ic(non_overlap, fid, fwd_col)
@@ -337,6 +380,7 @@ def _evaluate_view(df: pl.DataFrame, view_name: str, horizon_label: str, horizon
                 "name": meta["name"],
                 "desc": meta["desc"],
                 "n": int(n),
+                "n_eff": n_eff,
                 "rank_ic": round(ic, 4) if ic is not None else None,
                 "abs_ic": round(abs(ic), 4) if ic is not None else 0.0,
                 "t_stat": round(t_stat, 2) if t_stat is not None else None,
@@ -359,19 +403,18 @@ def _evaluate_view(df: pl.DataFrame, view_name: str, horizon_label: str, horizon
 
 
 def _build_cumulative_curves(btc_df: pl.DataFrame, top_factors: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Strictly out-of-sample Walk-Forward (7-day rolling quantiles and past IC sign) on non-overlapping 1h BTC bars."""
     curves: List[Dict[str, Any]] = []
     non_overlap = btc_df.with_row_index("rn").filter((pl.col("rn") % 4) == 0).sort("time")
+    lookback = 168
 
     for rec in top_factors[:5]:
         fid = rec["factor"]
-        ic_sign = 1.0 if (rec["rank_ic"] or 0.0) >= 0.0 else -1.0
         sub = non_overlap.select("time", fid, "fwd_1h_bps").filter(pl.col(fid).is_finite() & pl.col("fwd_1h_bps").is_finite())
-        if sub.height < 40:
+        if sub.height <= lookback + 20:
             continue
-        sub = sub.with_columns(
-            (((pl.col(fid).rank("ordinal") - 1) * 5 // pl.len()) + 1).clip(1, 5).alias("quintile")
-        ).filter(pl.col("quintile").is_in([1, 5]))
 
+        rows = sub.to_dicts()
         times: List[str] = []
         gross_cum: List[float] = []
         maker_cum: List[float] = []
@@ -380,27 +423,47 @@ def _build_cumulative_curves(btc_df: pl.DataFrame, top_factors: List[Dict[str, A
         m_acc = 0.0
         t_acc = 0.0
         wins = 0
+        trades = 0
 
-        for row in sub.iter_rows(named=True):
-            pos = ic_sign if row["quintile"] == 5 else -ic_sign
-            pnl = pos * float(row["fwd_1h_bps"])
+        for idx in range(lookback, len(rows)):
+            past = rows[idx - lookback : idx]
+            past_x = [float(p[fid]) for p in past]
+            past_y = [float(p["fwd_1h_bps"]) for p in past]
+            sorted_x = sorted(past_x)
+            q20 = sorted_x[int(0.20 * len(sorted_x))]
+            q80 = sorted_x[int(0.80 * len(sorted_x))]
+
+            x_now = float(rows[idx][fid])
+            if x_now < q80 and x_now > q20:
+                continue
+
+            past_ic = _spearman_list(past_x, past_y)
+            if past_ic is None or abs(past_ic) < 1e-6:
+                continue
+            ic_sign = 1.0 if past_ic >= 0.0 else -1.0
+            pos = ic_sign if x_now >= q80 else -ic_sign
+            pnl = pos * float(rows[idx]["fwd_1h_bps"])
+
             g_acc += pnl
             m_acc += pnl - 2.0
             t_acc += pnl - 8.0
+            trades += 1
             if pnl > 0:
                 wins += 1
-            times.append(str(row["time"])[:16])
+            times.append(str(rows[idx]["time"])[:16])
             gross_cum.append(round(g_acc, 1))
             maker_cum.append(round(m_acc, 1))
             taker_cum.append(round(t_acc, 1))
 
+        if trades == 0:
+            continue
         curves.append(
             {
                 "factor": fid,
                 "name": rec["name"],
-                "ic_sign": ic_sign,
-                "trades": sub.height,
-                "win_rate_pct": round(wins / sub.height * 100.0, 1),
+                "mode": "walk_forward_7d_oos",
+                "trades": trades,
+                "win_rate_pct": round(wins / trades * 100.0, 1),
                 "total_gross_bps": round(g_acc, 1),
                 "total_maker_bps": round(m_acc, 1),
                 "total_taker_bps": round(t_acc, 1),
@@ -623,8 +686,8 @@ def _render_html(payload: Dict[str, Any]) -> str:
     </div>
     <div class="card">
       <div class="sec-title">
-        <span>03 // SKUMULOWANA KRZYWA PRZEWAGI (BTC NON-OVERLAPPING 1H)</span>
-        <small>Q5 vs Q1 (bps): Brutto vs Maker (-2 bps) vs Taker (-8 bps)</small>
+        <span>03 // WALK-FORWARD OUT-OF-SAMPLE (BTC 1H • 7D ROLLING Q20/Q80)</span>
+        <small>Zero look-ahead: progi i znak IC z ostatnich 7 dni | Maker (-2) pomija adverse selection</small>
       </div>
       <svg id="svg-cum-edge" viewBox="0 0 580 340" height="340"></svg>
       <div id="cum-summary" style="margin-top:8px;"></div>
@@ -642,7 +705,7 @@ def _render_html(payload: Dict[str, Any]) -> str:
   <div class="card">
     <div class="sec-title">
       <span>05 // PEŁNA TABELA STATYSTYK, STABILNOŚCI TYGODNIOWEJ I REŻIMOWEJ</span>
-      <small>t-stat skorygowany o nakładanie okien (N_eff = N / h)</small>
+      <small>t-stat skorygowany o nakładanie okien (h) ORAZ korelację krzyżową aktywów POOLED (VIF = 1 + 2ρ)</small>
     </div>
     <div style="overflow-x:auto;">
       <table id="factor-table">
@@ -953,6 +1016,9 @@ def main() -> None:
         print(f"[Study 01] Building 15m factor matrix for {inst}...")
         asset_frames[inst] = _build_asset_factors(loader, inst, tr)
 
+    cross_vif = _compute_cross_asset_vif(asset_frames)
+    print("[Study 01] Cross-asset return correlation & VIF:", cross_vif)
+
     pooled = pl.concat(list(asset_frames.values()), how="vertical")
     all_views: Dict[str, Dict[str, List[Dict[str, Any]]]] = {}
     view_sources = {"POOLED": pooled, **asset_frames}
@@ -960,7 +1026,8 @@ def main() -> None:
     for v_name, v_df in view_sources.items():
         all_views[v_name] = {}
         for h_label, h_bars in HORIZONS.items():
-            all_views[v_name][h_label] = _evaluate_view(v_df, v_name, h_label, h_bars)
+            vif = cross_vif[h_label]["vif"] if v_name == "POOLED" else 1.0
+            all_views[v_name][h_label] = _evaluate_view(v_df, v_name, h_label, h_bars, cluster_vif=vif)
 
     top_btc_1h = all_views["BTC"]["1h"]
     cum_curves = _build_cumulative_curves(asset_frames["BTC"], top_btc_1h)
@@ -968,6 +1035,11 @@ def main() -> None:
     payload = {
         "generated_utc": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
         "range": {"start_ms": tr.start_ms, "end_ms": tr.end_ms, "days": round(tr.duration_ms / 86_400_000.0, 2)},
+        "diagnostics": {
+            "cross_asset_vif": cross_vif,
+            "multiple_testing_total": len(FACTOR_META) * len(HORIZONS) * len(view_sources),
+            "bonferroni_t_threshold_05": 3.68,
+        },
         "regime": regime,
         "views": all_views,
         "cum_curves": cum_curves,
