@@ -203,6 +203,7 @@ def run_backtest_from_prepared(
 
         if w_held:
             ret_by_sym: Dict[str, float] = {}
+            raw_funding_pnl = 0.0
             for sym, w in w_held.items():
                 p_prev = prev_close.get(sym)
                 p_curr = close_map.get(sym)
@@ -220,8 +221,10 @@ def run_backtest_from_prepared(
                     f_evt = fund_evt_map.get(sym)
                     if f_evt is not None and math.isfinite(f_evt):
                         # Long pays positive funding; Short receives positive funding
-                        raw_f = -w * float(f_evt)
-                        funding_pnl += cost_model.apply_funding_haircut(raw_f)
+                        raw_funding_pnl += -w * float(f_evt)
+
+            # Apply funding basis haircut ONCE per bar at portfolio net level
+            funding_pnl = cost_model.apply_funding_haircut(raw_funding_pnl)
 
             eq_mult = max(1e-6, 1.0 + price_pnl + funding_pnl)
             for sym, w in w_held.items():
