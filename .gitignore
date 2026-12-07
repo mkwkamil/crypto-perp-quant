@@ -1,31 +1,34 @@
+# Python
 .venv/
-.idea/
 __pycache__/
+*.pyc
 *.py[cod]
+.pytest_cache/
+
+# IDEs & OS
+.idea/
+.vscode/
 .DS_Store
 
-# Market data and parquet storage
-data/
-*.parquet
-collector/data/
-collector_package/data/
-
-# Runtime locks, status and temp state
-.collector*
-*.lock
-*.tmp
-.news_seen.json
-.collector_host
-
-# Logs
-*.log
-*.log.*
-
-# Analyzer exports and cache
-out/
-.cache/
-
-# Secrets
+# Environment & secrets
 .env
 .env.*
-.alerts.env
+
+# Market data & Parquet storage
+data/*
+!data/raw/
+!data/processed/
+data/raw/*
+!data/raw/.gitkeep
+data/processed/*
+!data/processed/.gitkeep
+*.parquet
+
+# Local caches, logs & legacy runtime artifacts
+.cache/
+out/
+*.log
+*.log.*
+*.lock
+*.tmp
+.collector*
