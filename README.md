@@ -8,25 +8,27 @@ Built on **Python 3.11 + Polars** with leak-free factor definitions and strict *
 
 ## Architecture (`v2.0`)
 
-`v2.0` targets liquid cross-sectional and multi-regime perpetual futures strategies on `4h` and `1d` horizons across a basket of liquid OKX swaps (`2022–2026` full market cycle: bear, consolidation, bull, and drawdowns), where expected directional/rotational moves (`150–600 bps`) dwarf retail Taker fees (`8–10 bps` round-trip).
+`v2.0` targets liquid cross-sectional market-neutral and multi-regime perpetual futures strategies on `4h` and `1d` horizons across a 20-asset basket of liquid OKX swaps (`2022–2026` full market cycle: bear, consolidation, bull, and drawdowns), where expected directional/rotational moves (`150–600 bps`) dwarf retail Taker fees (`8–10 bps` round-trip).
 
 ### Project Structure
 
 ```text
 crypto-perp-quant/
+├── pyproject.toml            # Editable package config (perpquant), pytest & ruff settings
+├── perpquant/                # Core quantitative package
+│   ├── ingest/               # 2022–2026 ingestion, funding splicing, 1h/4h/1d normalization & QA
+│   ├── factors/              # Leak-free cross-sectional & regime factor definitions (Polars)
+│   ├── backtest/             # Walk-Forward engine with Taker fees + 8h funding accounting
+│   └── execution/            # Future OKX V5 execution & RiskGuard module
+├── research/
+│   ├── studies/              # Reproducible v2.0 empirical study scripts
+│   └── reports/              # Generated v2.0 research reports (.md / .html)
+├── tests/                    # Automated test suite (unittest / pytest)
 ├── data/
 │   ├── raw/                  # Raw downloaded Parquet datasets (gitignored)
-│   └── processed/            # Cleaned & aligned multi-asset panels (gitignored)
-├── src/
-│   ├── ingest/               # 2022–2026 ingestion & incremental updates (OHLCV, Taker Vol, Mark/Index, Funding, Macro)
-│   ├── factors/              # Leak-free factor definitions implemented in Polars
-│   ├── backtest/             # Walk-Forward engine with Taker fees + 8h funding accounting
-│   └── execution/            # Future OKX API execution & risk management module
-├── research/
-│   └── reports/              # v2.0 empirical research reports
+│   └── processed/            # Normalized 1h / 4h / 1d multi-asset panels (gitignored)
 ├── docs/
 │   └── v1_archive/           # Final post-mortem & audit reports from v1.0.0
-├── tests/                    # Automated test suite (pytest)
 ├── requirements.txt          # Minimal v2.0 Python dependencies
 └── README.md
 ```
@@ -38,9 +40,17 @@ crypto-perp-quant/
 ```bash
 python3.11 -m venv .venv
 source .venv/bin/activate
-pip install --upgrade pip
-pip install -r requirements.txt
-pytest
+python -m pip install --upgrade pip
+python -m pip install -e ".[dev]"
+
+# Run unit tests
+python -m unittest discover -s tests -v
+
+# Run 30-day smoke test (fetch -> normalize 1h/4h/1d -> quality -> funding overlap audit)
+python -m perpquant.ingest run --symbols BTC,ETH,SOL --days 30 --end 2026-12-06T23:59:59Z
+
+# Full 2022-2026 universe ingestion (20 liquid OKX perpetuals)
+python -m perpquant.ingest run
 ```
 
 ---
