@@ -233,6 +233,29 @@ class TestFactorsInstitutional(unittest.TestCase):
         self.assertEqual(res["years"], [2025])
         self.assertNotIn(2026, res["years"])
 
+    def test_transforms_reject_nan_inf_and_enforce_min_valid(self) -> None:
+        from perpquant.factors.transforms import cs_rank_expr, cs_zscore_expr
+
+        # 8 rows at one timestamp: 6 finite + 1 NaN + 1 Inf -> finite 6 ranked cleanly, NaN/Inf -> null
+        df = pl.DataFrame(
+            {
+                "close_ts": [100] * 8,
+                "is_eligible": [True] * 8,
+                "x": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, float("nan"), float("inf")],
+            }
+        ).with_columns(cs_rank_expr("x", min_valid=6), cs_zscore_expr("x", min_valid=6))
+        self.assertEqual(df["rank_x"].is_null().sum(), 2)
+        self.assertEqual(df["z_x"].is_null().sum(), 2)
+        self.assertAlmostEqual(df["rank_x"][0], -0.5, places=9)
+        self.assertAlmostEqual(df["rank_x"][5], +0.5, places=9)
+
+        # Below min_valid (only 5 finite < 6) -> entire cross-section must be null
+        df_small = df.slice(0, 5).with_columns(
+            cs_rank_expr("x", min_valid=6), cs_zscore_expr("x", min_valid=6)
+        )
+        self.assertTrue(df_small["rank_x"].is_null().all())
+        self.assertTrue(df_small["z_x"].is_null().all())
+
 
 if __name__ == "__main__":
     unittest.main()

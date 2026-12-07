@@ -11,14 +11,20 @@ def cs_rank_expr(
     col_name: str,
     eligible_col: str = "is_eligible",
     group_col: str = "close_ts",
+    min_valid: int = 6,
     alias: str | None = None,
 ) -> pl.Expr:
-    """Cross-sectional rank over eligible assets scaled to [-0.5, +0.5]."""
-    masked = pl.when(pl.col(eligible_col)).then(pl.col(col_name)).otherwise(None)
+    """Cross-sectional rank over eligible finite assets scaled to [-0.5, +0.5]."""
+    valid_mask = (
+        pl.col(eligible_col).fill_null(False)
+        & pl.col(col_name).is_finite().fill_null(False)
+    )
+    masked = pl.when(valid_mask).then(pl.col(col_name)).otherwise(None)
     n_valid = masked.is_not_null().sum().over(group_col)
     rk = masked.rank(method="average").over(group_col)
+    min_req = max(2, min_valid)
     expr = (
-        pl.when(masked.is_not_null() & (n_valid >= 2))
+        pl.when(masked.is_not_null() & (n_valid >= min_req))
         .then(((rk - 1.0) / (n_valid - 1.0)) - 0.5)
         .otherwise(None)
     )
@@ -30,14 +36,26 @@ def cs_zscore_expr(
     clip: float = 3.0,
     eligible_col: str = "is_eligible",
     group_col: str = "close_ts",
+    min_valid: int = 6,
     alias: str | None = None,
 ) -> pl.Expr:
-    """Cross-sectional z-score over eligible assets, clipped to [-clip, +clip]."""
-    masked = pl.when(pl.col(eligible_col)).then(pl.col(col_name)).otherwise(None)
+    """Cross-sectional z-score over eligible finite assets, clipped to [-clip, +clip]."""
+    valid_mask = (
+        pl.col(eligible_col).fill_null(False)
+        & pl.col(col_name).is_finite().fill_null(False)
+    )
+    masked = pl.when(valid_mask).then(pl.col(col_name)).otherwise(None)
+    n_valid = masked.is_not_null().sum().over(group_col)
     mu = masked.mean().over(group_col)
     sd = masked.std().over(group_col)
+    min_req = max(2, min_valid)
     expr = (
-        pl.when(masked.is_not_null() & sd.is_not_null() & (sd > 1e-12))
+        pl.when(
+            masked.is_not_null()
+            & (n_valid >= min_req)
+            & sd.is_finite().fill_null(False)
+            & (sd > 1e-12)
+        )
         .then(((masked - mu) / sd).clip(-clip, clip))
         .otherwise(None)
     )
@@ -51,13 +69,22 @@ def ts_zscore_expr(
     clip: float = 4.0,
     alias: str | None = None,
 ) -> pl.Expr:
-    """Strictly backward per-symbol rolling z-score."""
+    """Strictly backward per-symbol rolling z-score (immune to NaN/Inf)."""
     ms = min_samples if min_samples is not None else max(4, window // 2)
-    mu = pl.col(col_name).rolling_mean(window_size=window, min_samples=ms).over("symbol")
-    sd = pl.col(col_name).rolling_std(window_size=window, min_samples=ms).over("symbol")
+    finite_val = (
+        pl.when(pl.col(col_name).is_finite().fill_null(False))
+        .then(pl.col(col_name))
+        .otherwise(None)
+    )
+    mu = finite_val.rolling_mean(window_size=window, min_samples=ms).over("symbol")
+    sd = finite_val.rolling_std(window_size=window, min_samples=ms).over("symbol")
     expr = (
-        pl.when(pl.col(col_name).is_not_null() & sd.is_not_null() & (sd > 1e-12))
-        .then(((pl.col(col_name) - mu) / sd).clip(-clip, clip))
+        pl.when(
+            finite_val.is_not_null()
+            & sd.is_finite().fill_null(False)
+            & (sd > 1e-12)
+        )
+        .then(((finite_val - mu) / sd).clip(-clip, clip))
         .otherwise(None)
     )
     return expr.alias(alias or f"ts_z_{col_name}")
@@ -123,8 +150,12 @@ def add_rolling_btc_beta_and_vol(
 
     beta_expr = (
         pl.when(pl.col("symbol") == "BTC")
-        .then(pl.when(pl.col("_mb").is_not_null()).then(pl.lit(1.0)).otherwise(None))
-        .when(var_expr.is_not_null() & (var_expr > 1e-12) & cov_expr.is_not_null())
+        .then(pl.when(pl.col("_mb").is_finite().fill_null(False)).then(pl.lit(1.0)).otherwise(None))
+        .when(
+            var_expr.is_finite().fill_null(False)
+            & cov_expr.is_finite().fill_null(False)
+            & (var_expr > 1e-12)
+        )
         .then((cov_expr / var_expr).clip(-3.0, 5.0))
         .otherwise(None)
         .alias("rolling_beta_btc")
