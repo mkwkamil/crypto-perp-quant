@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -e
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-HOST_FILE="${SCRIPT_DIR}/.collector_host"
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+HOST_FILE="${ROOT_DIR}/.collector_host"
 INSTALL_DIR="${OKX_INSTALL_DIR:-/root/okx-collector}"
 
 if [ -n "$1" ]; then
@@ -10,7 +10,7 @@ if [ -n "$1" ]; then
 elif [ -f "${HOST_FILE}" ]; then
     SERVER_IP="$(tr -d '[:space:]' < "${HOST_FILE}")"
 else
-    echo "Użycie: ./setup_alerts.sh <IP_SERWERA>"
+    echo "Użycie: ./scripts/setup_alerts.sh <IP_SERWERA>"
     exit 1
 fi
 

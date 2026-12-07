@@ -1,7 +1,13 @@
+# Python
 .venv/
-.idea/
 __pycache__/
+*.pyc
 *.py[cod]
+.pytest_cache/
+
+# IDEs & OS
+.idea/
+.vscode/
 .DS_Store
 
 # Market data and parquet storage

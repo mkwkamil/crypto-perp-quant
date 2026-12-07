@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 set -e
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-cd "${SCRIPT_DIR}"
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "${ROOT_DIR}"
 
-HOST_FILE="${SCRIPT_DIR}/.collector_host"
-LOCAL_PATH="${SCRIPT_DIR}/data/"
+HOST_FILE="${ROOT_DIR}/.collector_host"
+LOCAL_PATH="${ROOT_DIR}/data/"
 
 if [ -n "$1" ]; then
     SERVER_IP="$1"
@@ -17,8 +17,8 @@ elif [ -n "${COLLECTOR_HOST}" ]; then
 else
     echo "================================================================="
     echo "BŁĄD: Nie podano adresu IP serwera Hetzner."
-    echo "Użycie: ./sync_data.sh <IP_SERWERA> [ścieżka_zdalna]"
-    echo "Przykład: ./sync_data.sh 159.69.123.45"
+    echo "Użycie: ./scripts/sync_data.sh <IP_SERWERA> [ścieżka_zdalna]"
+    echo "Przykład: ./scripts/sync_data.sh 159.69.123.45"
     echo "Po pierwszym uruchomieniu adres IP zostanie zapamiętany w .collector_host"
     echo "================================================================="
     exit 1
@@ -50,7 +50,7 @@ if [ "${SYNC_ALL:-0}" != "1" ]; then
             fi
         done < <(printf '%s\n' "${REMOTE_INFO}" | sed '1,/^---$/d')
         echo "Pomijam ${SKIPPED} dni już zsynchronizowanych wcześniej (do ${SYNCED_THROUGH_OLD} włącznie)."
-        echo "Pełna synchronizacja: SYNC_ALL=1 ./sync_data.sh"
+        echo "Pełna synchronizacja: SYNC_ALL=1 ./scripts/sync_data.sh"
     fi
 fi
 
@@ -126,9 +126,9 @@ try:
     print(f\"Bez żadnej kopii:  {d.get('unprotected_gb')} GB\")
     due = cb.get('reauth_due_in_days')
     if cb.get('state') == 'TOKEN_EXPIRED' or (due is not None and due <= 0):
-        print('!!! LOGOWANIE GOOGLE WYGASŁO - backup do chmury stoi. Uruchom: ./setup_cloud_backup.sh')
+        print('!!! LOGOWANIE GOOGLE WYGASŁO - backup do chmury stoi. Uruchom: ./scripts/setup_cloud_backup.sh')
     elif due is not None and due <= 2:
-        print(f'!!! Za {due} dni wygaśnie logowanie Google - odnów teraz: ./setup_cloud_backup.sh')
+        print(f'!!! Za {due} dni wygaśnie logowanie Google - odnów teraz: ./scripts/setup_cloud_backup.sh')
     elif due is not None:
         print(f'Logowanie Google:  ważne jeszcze ok. {due} dni')
     if d.get('lost_unsynced_partitions'):

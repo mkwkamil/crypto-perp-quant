@@ -1,0 +1,99 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 420" width="1120" height="420" role="img" aria-label="crypto-perp-quant v1.0.0 Microstructure Architecture & Verdict">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0b0f17"/>
+      <stop offset="100%" stop-color="#111827"/>
+    </linearGradient>
+    <linearGradient id="accentBlue" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#6366f1"/>
+    </linearGradient>
+    <linearGradient id="accentAmber" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#f59e0b"/>
+      <stop offset="100%" stop-color="#ef4444"/>
+    </linearGradient>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#64748b"/>
+    </marker>
+  </defs>
+
+  <!-- Background -->
+  <rect width="1120" height="420" rx="14" fill="url(#bgGrad)" stroke="#1f2937" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <text x="32" y="42" fill="#f8fafc" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, sans-serif" font-size="20" font-weight="700">
+    crypto-perp-quant · v1.0.0 Microstructure Pipeline (Archived)
+  </text>
+  <text x="32" y="64" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12">
+    2026-11-09 → 2026-12-06 · 27.33 days · 0 gaps · 70.67 GB Parquet · 704,676 files · 20 streams · BTC / ETH / SOL
+  </text>
+  <rect x="875" y="24" width="213" height="30" rx="15" fill="#451a03" stroke="#f59e0b" stroke-width="1"/>
+  <text x="981" y="43" text-anchor="middle" fill="#fcd34d" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="700">
+    VERDICT: CLOSED (NEGATIVE)
+  </text>
+
+  <!-- Column 1: Collector -->
+  <rect x="32" y="92" width="310" height="224" rx="10" fill="#131c2e" stroke="#1e3a5f" stroke-width="1.5"/>
+  <rect x="32" y="92" width="310" height="4" rx="2" fill="url(#accentBlue)"/>
+  <text x="50" y="122" fill="#38bdf8" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="700">1. COLLECTOR (VPS 24/7)</text>
+  <text x="50" y="146" fill="#e2e8f0" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">• OKX WS: L2 400/5000, Trades, OI</text>
+  <text x="50" y="166" fill="#e2e8f0" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">• Binance + Bybit: Trades, L2, Liq</text>
+  <text x="50" y="186" fill="#e2e8f0" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">• Coinbase Spot + L/S Positioning</text>
+  <text x="50" y="206" fill="#e2e8f0" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">• 10 RSS/Atom + Fed/SEC Feeds</text>
+  <line x1="50" y1="224" x2="324" y2="224" stroke="#1e293b" stroke-width="1"/>
+  <text x="50" y="246" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">Storage: Parquet (zstd) ~2.5 GB/day</text>
+  <text x="50" y="266" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">Backup: Hourly Google Drive (MD5)</text>
+  <text x="50" y="286" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">Ops: scripts/setup_cloud_backup.sh</text>
+  <text x="50" y="302" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">     scripts/sync_data.sh · Telegram</text>
+
+  <!-- Arrow 1 -> 2 -->
+  <line x1="342" y1="204" x2="386" y2="204" stroke="#64748b" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <!-- Column 2: Analyzer -->
+  <rect x="394" y="92" width="320" height="224" rx="10" fill="#131c2e" stroke="#312e81" stroke-width="1.5"/>
+  <rect x="394" y="92" width="320" height="4" rx="2" fill="url(#accentBlue)"/>
+  <text x="412" y="122" fill="#818cf8" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="700">2. ANALYZER (Polars + Web UI)</text>
+  <text x="412" y="146" fill="#e2e8f0" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">• MarketDataLoader (1s base cache)</text>
+  <text x="412" y="166" fill="#e2e8f0" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">• Global CVD + Spot CVD + CB Prem</text>
+  <text x="412" y="186" fill="#e2e8f0" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">• L2 Wall Tracker (ABSORBED/SPOOF)</text>
+  <text x="412" y="206" fill="#e2e8f0" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">• Multi-venue Heatmap + News Drift</text>
+  <line x1="412" y1="224" x2="696" y2="224" stroke="#1e293b" stroke-width="1"/>
+  <text x="412" y="246" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">API: ThreadingHTTP + LRU RAM (~1ms)</text>
+  <text x="412" y="266" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">UI: Lightweight Charts v5 (offline)</text>
+  <text x="412" y="286" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">CLI: python -m analyzer {bars|ui}</text>
+  <text x="412" y="302" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">Tests: unittest suite (tests/)</text>
+
+  <!-- Arrow 2 -> 3 -->
+  <line x1="714" y1="204" x2="758" y2="204" stroke="#64748b" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <!-- Column 3: Research & Post-Mortem -->
+  <rect x="766" y="92" width="322" height="224" rx="10" fill="#1c1517" stroke="#7f1d1d" stroke-width="1.5"/>
+  <rect x="766" y="92" width="322" height="4" rx="2" fill="url(#accentAmber)"/>
+  <text x="784" y="122" fill="#fb923c" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="700">3. RESEARCH &amp; POST-MORTEM</text>
+  <text x="784" y="146" fill="#e2e8f0" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">• Study #01: Factor Audit (VIF/WF)</text>
+  <text x="784" y="166" fill="#e2e8f0" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">• Study #02: L2 Walls, Liq &amp; RSS</text>
+  <line x1="784" y1="184" x2="1070" y2="184" stroke="#3f1d1d" stroke-width="1"/>
+  <text x="784" y="206" fill="#fca5a5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">Sole survivor: cb_premium_z24h (15m)</text>
+  <text x="784" y="226" fill="#fca5a5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">Gross Q5–Q1: +3.7 to +5.1 bps</text>
+  <text x="784" y="246" fill="#fca5a5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">OKX Taker RT: -8.0 to -10.0 bps</text>
+  <text x="784" y="266" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">4 pitfalls isolated: VIF, OI×px,</text>
+  <text x="784" y="284" fill="#94a3b8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">60s ABSORBED look-ahead, RSS recaps</text>
+  <text x="784" y="302" fill="#fcd34d" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11">→ Pivoted to v2.0 (4h/1d, 2022–2026)</text>
+
+  <!-- Bottom KPI Strip -->
+  <rect x="32" y="336" width="1056" height="58" rx="10" fill="#0f172a" stroke="#1e293b" stroke-width="1"/>
+  <text x="164" y="361" text-anchor="middle" fill="#38bdf8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="16" font-weight="700">70.67 GB</text>
+  <text x="164" y="380" text-anchor="middle" fill="#64748b" font-family="ui-sans-serif, system-ui, sans-serif" font-size="11">Raw Parquet (0 gaps)</text>
+
+  <line x1="296" y1="348" x2="296" y2="382" stroke="#1e293b" stroke-width="1"/>
+  <text x="428" y="361" text-anchor="middle" fill="#818cf8" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="16" font-weight="700">20 Streams</text>
+  <text x="428" y="380" text-anchor="middle" fill="#64748b" font-family="ui-sans-serif, system-ui, sans-serif" font-size="11">OKX · Binance · Bybit · CB · RSS</text>
+
+  <line x1="560" y1="348" x2="560" y2="382" stroke="#1e293b" stroke-width="1"/>
+  <text x="692" y="361" text-anchor="middle" fill="#f59e0b" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="16" font-weight="700">M_eff ≈ 1.11</text>
+  <text x="692" y="380" text-anchor="middle" fill="#64748b" font-family="ui-sans-serif, system-ui, sans-serif" font-size="11">BTC/ETH/SOL Corr 0.84–0.86 (VIF 2.70)</text>
+
+  <line x1="824" y1="348" x2="824" y2="382" stroke="#1e293b" stroke-width="1"/>
+  <text x="956" y="361" text-anchor="middle" fill="#ef4444" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="16" font-weight="700">Net Edge &lt; 0</text>
+  <text x="956" y="380" text-anchor="middle" fill="#64748b" font-family="ui-sans-serif, system-ui, sans-serif" font-size="11">Retail Taker Fees &gt; 15m Alpha</text>
+</svg>
