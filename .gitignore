@@ -28,6 +28,7 @@ data/raw/*
 data/processed/*
 !data/processed/.gitkeep
 *.parquet
+*.tar.gz
 
 # Local caches, logs & legacy runtime artifacts
 .cache/
