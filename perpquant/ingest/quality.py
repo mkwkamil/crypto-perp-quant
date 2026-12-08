@@ -9,7 +9,6 @@ from typing import Dict, List, Sequence
 import polars as pl
 
 from .config import HOUR_MS
-from .fetchers import BINANCE_FUNDING_SCHEMA, OKX_FUNDING_SCHEMA
 from .storage import raw_stream_path
 
 PRICE_COLUMNS = (

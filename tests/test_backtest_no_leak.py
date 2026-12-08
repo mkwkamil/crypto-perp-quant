@@ -12,7 +12,6 @@ from perpquant.backtest import (
     COST_FLAT_15BPS,
     COST_FUNDING_HAIRCUT_20,
     DISCOVERY_END_MS,
-    CostModel,
     StrategyConfig,
     compute_neutral_weights,
     run_backtest,

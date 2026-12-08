@@ -11,7 +11,6 @@ import polars as pl
 from perpquant.factors import (
     FACTOR_SPECS,
     AuditConfig,
-    FactorSpec,
     UniverseConfig,
     add_btc_regime,
     add_forward_targets,
